@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# dotads-reconcile — Bounded, offline post-pull reconciliation hook for dotfiles/dot-eco.
+#
+# Invariants:
+#   - Never installs packages (no pipx/npm install).
+#   - Never calls live ad platform APIs.
+#   - Prepares private 0700 workspace root (~/Documents/dotads-meta-report) without following symlinks.
+#   - Runs `dotads-meta setup --workspace-only` when Node is available (emits NOTICE: on outdated SDK).
+#   - Verifies local knowledge/ changelogs and experiment corpus offline.
+set -euo pipefail
+
+resolve_path() {
+  local path="$1" link hops=0
+  while [ -L "$path" ]; do
+    link="$(readlink "$path")"
+    case "$link" in
+      /*) path="$link" ;;
+      *) path="$(dirname "$path")/$link" ;;
+    esac
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+  done
+  local dir
+  dir="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+ROOT="$(cd "$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+
+ensure_meta_workspace() {
+  local root="${DOTADS_WORKSPACE_ROOT:-$HOME/Documents/dotads-meta-report}"
+  if [ -L "$root" ] || { [ -e "$root" ] && [ ! -d "$root" ]; }; then
+    echo "Workspace root must be a real directory, not a symlink or file: $root" >&2
+    return 1
+  fi
+  mkdir -p -m 0700 "$root" || return 1
+  chmod 0700 "$root" || return 1
+  if [ -L "$root" ] || [ -z "$(find "$root" -prune -type d -perm 0700 2>/dev/null)" ]; then
+    echo "Cannot verify workspace root permissions (0700): $root" >&2
+    return 1
+  fi
+}
+
+ensure_meta_workspace
+
+if command -v node >/dev/null 2>&1; then
+  if [ -x "$ROOT/bin/dotads-meta" ]; then
+    "$ROOT/bin/dotads-meta" setup --workspace-only
+  fi
+  if [ -x "$ROOT/bin/dotads" ]; then
+    "$ROOT/bin/dotads" changelog check >/dev/null
+    "$ROOT/bin/dotads" learn lint >/dev/null
+  fi
+else
+  echo "NOTICE: dotads: node not found; skipped offline BM workspace and corpus verification"
+fi

@@ -1,0 +1,26 @@
+{
+  "id": "meta-2026-11-12-device-side-conversions",
+  "platform": "meta",
+  "category": "measurement",
+  "effective_date": "2026-11-12",
+  "rollout": "gradual",
+  "api_versions_affected": ["v26.0", "v27.0"],
+  "era_tag": "meta:2026q4-device-conv",
+  "severity": "breaking_comparability",
+  "summary": "Eligible pixels match ad views to purchases on customer devices (on by default outside EU/UK when direct pixel + login email/phone exist). Reported platform conversions/ROAS may rise without a backend sales change; reconcile against backend orders.",
+  "invalidation_scope": {
+    "downgrade_status": "WATCH_ERA_SHIFT",
+    "applies_to_before": "2026-11-12",
+    "applies_to_objectives": ["OUTCOME_SALES", "OUTCOME_LEADS"],
+    "applies_to_truth_basis": ["platform_attributed"]
+  },
+  "sources": [
+    {
+      "type": "official_help_center",
+      "title": "Measure conversions on customer devices",
+      "date": "2026-11-12",
+      "url": "https://www.facebook.com/business/help/"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

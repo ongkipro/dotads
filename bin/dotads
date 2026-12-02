@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+/**
+ * dotads — Umbrella CLI for the multi-platform dotads ecosystem.
+ *
+ * Subcommands:
+ *   status
+ *   doctor
+ *   changelog list [--platform meta|google|tiktok|pinterest] [--json]
+ *   changelog check
+ *   learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
+ *   learn lint
+ *   learn contribute <candidate.json> [--dry-run]
+ *   help
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
+import { loadChangelogs, evaluateEraFreshness } from "../packages/registry/index.mjs";
+import { loadExperiments, queryExperiments, validateExperimentRecord } from "../packages/learning/index.mjs";
+
+const ROOT = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..");
+const KNOWLEDGE = path.join(ROOT, "knowledge");
+
+function usage(code = 0) {
+  const out = `Usage: dotads <subcommand> [options]
+
+Multi-platform performance advertising CLI, algorithm ledger, and collective anti-bias learning engine.
+
+Platform CLIs:
+  dotads-meta         Meta Ads CLI (validate, deploy, sync, history, learn, baseline, doctor)
+  dotads-meta-mcp     Meta hosted Ads MCP bridge (read-only + guarded duplicate)
+  dotads-google       (Planned Phase 2) Google Ads API v26.x + official MCP bridge
+  dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
+
+Umbrella subcommands:
+  status
+      Show installed platform CLIs, algorithm changelog counts, and empirical corpus summary.
+  doctor
+      Run read-only health verification (dotads-doctor).
+  changelog list [--platform P] [--json]
+      List primary-sourced platform algorithm, API, and measurement shifts.
+  changelog check
+      Validate all knowledge/algorithms/**/*.json files against the registry schema.
+  learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
+      Query de-identified empirical experiments stratified by context and algorithm era.
+  learn lint
+      Validate all knowledge/experiments/**/*.json files (schema, anti-bias fields, zero PII/secrets).
+  learn contribute <candidate.json> [--dry-run]
+      Validate & scan a candidate de-identified experiment packet before opening a PR.
+  help
+      Show this help.
+`;
+  (code === 0 ? process.stdout : process.stderr).write(out);
+  process.exit(code);
+}
+
+function parseFlags(argv, spec) {
+  const pos = [];
+  const opts = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith("--")) { pos.push(a); continue; }
+    if (!(a in spec)) { console.error(`dotads: unknown option ${a}`); process.exit(2); }
+    if (spec[a]) {
+      const val = argv[++i];
+      if (val == null) { console.error(`dotads: ${a} requires a value`); process.exit(2); }
+      opts[a] = val;
+    } else {
+      opts[a] = true;
+    }
+  }
+  return { pos, opts };
+}
+
+function cmdStatus() {
+  const cl = loadChangelogs(KNOWLEDGE);
+  const exp = loadExperiments(KNOWLEDGE, cl.entries);
+  const platforms = ["dotads-meta", "dotads-meta-mcp", "dotads-google", "dotads-tiktok"].filter((c) =>
+    fs.existsSync(path.join(ROOT, "bin", c))
+  );
+  console.log(`dotads root      : ${ROOT}`);
+  console.log(`platform CLIs    : ${platforms.join(", ")}`);
+  console.log(`algo changelogs  : ${cl.entries.length} valid (${cl.errors.length} error)`);
+  console.log(`empirical corpus : ${exp.records.length} valid (${exp.errors.length} error)`);
+  if (cl.errors.length || exp.errors.length) process.exit(1);
+}
+
+function cmdChangelog(argv) {
+  const [action, ...rest] = argv;
+  const { entries, errors } = loadChangelogs(KNOWLEDGE);
+  if (action === "check") {
+    if (errors.length) {
+      for (const e of errors) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    console.log(`dotads changelog check: OK (${entries.length} entry/entries)`);
+    return;
+  }
+  if (action === "list") {
+    const { opts } = parseFlags(rest, { "--platform": true, "--json": false });
+    if (errors.length) {
+      for (const e of errors) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    const filtered = opts["--platform"] ? entries.filter((e) => e.platform === opts["--platform"]) : entries;
+    if (opts["--json"]) {
+      console.log(JSON.stringify(filtered.map(({ _file, ...x }) => x), null, 2));
+      return;
+    }
+    for (const e of filtered) {
+      console.log(`${e.effective_date}  [${e.platform}:${e.category}]  ${e.severity}  ${e.id}`);
+      console.log(`  ${e.summary}`);
+    }
+    return;
+  }
+  console.error("Usage: dotads changelog <list|check> [options]");
+  process.exit(2);
+}
+
+function cmdLearn(argv) {
+  const [action, ...rest] = argv;
+  const cl = loadChangelogs(KNOWLEDGE);
+  if (cl.errors.length) {
+    for (const e of cl.errors) console.error(`ERROR: ${e}`);
+    process.exit(1);
+  }
+  if (action === "lint") {
+    const exp = loadExperiments(KNOWLEDGE, cl.entries);
+    if (exp.errors.length) {
+      for (const e of exp.errors) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    console.log(`dotads learn lint: OK (${exp.records.length} experiment(s), 0 schema/privacy errors)`);
+    return;
+  }
+  if (action === "query") {
+    const { opts } = parseFlags(rest, {
+      "--platform": true,
+      "--market": true,
+      "--funnel": true,
+      "--objective": true,
+      "--q": true,
+      "--fresh-only": false,
+      "--json": false,
+    });
+    const exp = loadExperiments(KNOWLEDGE, cl.entries);
+    if (exp.errors.length) {
+      for (const e of exp.errors) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    const res = queryExperiments(exp.records, {
+      platform: opts["--platform"],
+      market: opts["--market"],
+      funnel: opts["--funnel"],
+      objective: opts["--objective"],
+      q: opts["--q"],
+      freshOnly: !!opts["--fresh-only"],
+    });
+    if (opts["--json"]) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    console.log(`matches: ${res.total} (SUPPORTED=${res.verdicts.SUPPORTED}, REFUTED=${res.verdicts.REFUTED}, INCONCLUSIVE=${res.verdicts.INCONCLUSIVE})`);
+    for (const w of res.warnings) console.log(`WARN: ${w}`);
+    for (const r of res.records) {
+      console.log(`- [${r.evidence_tier}|${r.freshness}|${r.outcome.verdict}] ${r.id} (${r.platform}/${r.stratum.market_iso}/${r.stratum.funnel_type}, ${r.period_month})`);
+      console.log(`  takeaway: ${r.outcome.reusable_takeaway}`);
+    }
+    return;
+  }
+  if (action === "contribute") {
+    const { pos, opts } = parseFlags(rest, { "--dry-run": false });
+    if (pos.length !== 1) { console.error("Usage: dotads learn contribute <candidate.json> [--dry-run]"); process.exit(2); }
+    const file = path.resolve(pos[0]);
+    if (!fs.existsSync(file)) { console.error(`ERROR: file not found: ${file}`); process.exit(1); }
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    const errs = validateExperimentRecord(parsed, file);
+    if (errs.length) {
+      for (const e of errs) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    const existing = loadExperiments(KNOWLEDGE, cl.entries);
+    if (existing.errors.length) {
+      for (const e of existing.errors) console.error(`ERROR: ${e}`);
+      process.exit(1);
+    }
+    const era = evaluateEraFreshness(parsed, cl.entries);
+    const dest = path.join(KNOWLEDGE, "experiments", parsed.platform, `${parsed.id}.json`);
+    console.log(`VALIDATED: ${parsed.id} (${parsed.evidence_tier}, ${parsed.outcome.verdict}, freshness=${era.freshness})`);
+    console.log(`target: ${dest}`);
+    if (existing.records.some((r) => r.id === parsed.id) || fs.existsSync(dest)) {
+      console.error(`ERROR: experiment id '${parsed.id}' already exists in append-only corpus`);
+      process.exit(1);
+    }
+    if (opts["--dry-run"]) {
+      console.log("dry-run: no file written.");
+      return;
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, JSON.stringify(parsed, null, 2) + "\n", { mode: 0o644 });
+    console.log(`wrote ${dest} — review diff and open PR to submit.`);
+    return;
+  }
+  console.error("Usage: dotads learn <query|lint|contribute> [options]");
+  process.exit(2);
+}
+
+const [sub, ...rest] = process.argv.slice(2);
+if (!sub || sub === "help" || sub === "-h" || sub === "--help") usage(0);
+if (sub === "status") cmdStatus();
+else if (sub === "doctor") {
+  const r = spawnSync(path.join(ROOT, "bin", "dotads-doctor"), rest, { stdio: "inherit" });
+  process.exit(r.status ?? 1);
+}
+else if (sub === "changelog") cmdChangelog(rest);
+else if (sub === "learn") cmdLearn(rest);
+else {
+  console.error(`dotads: unknown subcommand '${sub}'`);
+  usage(2);
+}

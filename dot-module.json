@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "name": "dotads",
+  "version": "1.0.0",
+  "commands": [
+    { "name": "dotads", "entry": "bin/dotads" },
+    { "name": "dotads-meta", "entry": "bin/dotads-meta" },
+    { "name": "dotads-meta-mcp", "entry": "bin/dotads-meta-mcp" },
+    { "name": "dotads-reconcile", "entry": "bin/dotads-reconcile" },
+    { "name": "dotads-doctor", "entry": "bin/dotads-doctor" }
+  ],
+  "skillsDir": "skills",
+  "knowledgeDirs": [
+    "knowledge"
+  ],
+  "postPullHook": "bin/dotads-reconcile",
+  "doctorCommand": "bin/dotads-doctor"
+}

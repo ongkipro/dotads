@@ -1,0 +1,15 @@
+{
+  "name": "dotads",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Multi-platform performance advertising CLI family, collective anti-bias empirical learning corpus, and platform algorithm changelog ledger.",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/dotads-learning-registry-test.mjs tests/_dotads-workspace-test.mjs && bash tests/dotads-meta-test && bash tests/dotads-meta-mcp-test",
+    "lint": "node bin/dotads changelog check && node bin/dotads learn lint",
+    "doctor": "bash bin/dotads-doctor"
+  }
+}

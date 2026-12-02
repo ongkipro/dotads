@@ -1,0 +1,24 @@
+{
+  "id": "meta-2026-10-28-andromeda-gem-genrecs",
+  "platform": "meta",
+  "category": "algorithm",
+  "effective_date": "2026-10-28",
+  "rollout": "production",
+  "api_versions_affected": ["v26.0", "v27.0"],
+  "era_tag": "meta:2026q4-andromeda-gem",
+  "severity": "breaking_delivery",
+  "summary": "Andromeda retrieval scores every eligible ad at >1B ads/sec with full production targeting fidelity; GenRecs semantic tokens represent creative concepts; GEM transfers CTR/CVR knowledge to real-time rankers.",
+  "invalidation_scope": {
+    "downgrade_status": "WATCH_ERA_SHIFT",
+    "applies_to_before": "2026-10-28"
+  },
+  "sources": [
+    {
+      "type": "official_engineering_blog",
+      "title": "Meta Andromeda, GenRecs & GEM Retrieval/Ranking Architecture",
+      "date": "2026-10-28",
+      "url": "https://engineering.fb.com/"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

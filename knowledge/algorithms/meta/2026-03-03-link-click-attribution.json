@@ -1,0 +1,26 @@
+{
+  "id": "meta-2026-03-03-link-click-attribution",
+  "platform": "meta",
+  "category": "measurement",
+  "effective_date": "2026-03-03",
+  "rollout": "gradual",
+  "api_versions_affected": ["v25.0", "v26.0", "v27.0"],
+  "era_tag": "meta:2026q1-link-click-only",
+  "severity": "breaking_comparability",
+  "summary": "Click-through attribution for website and in-store conversions counts link clicks only; likes, shares, saves, and comments move to engage-through (engaged-view), and video engaged-view threshold shortened from 10s to 5s.",
+  "invalidation_scope": {
+    "downgrade_status": "STALE_RETEST_REQUIRED",
+    "applies_to_before": "2026-03-03",
+    "applies_to_objectives": ["OUTCOME_SALES", "OUTCOME_LEADS"],
+    "applies_to_truth_basis": ["platform_attributed"]
+  },
+  "sources": [
+    {
+      "type": "official_announcement",
+      "title": "Meta Click-Through Attribution & Engaged-View Update",
+      "date": "2026-03-03",
+      "url": "https://developers.facebook.com/docs/marketing-api/changelog"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

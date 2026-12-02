@@ -1,0 +1,20 @@
+{
+  "id": "tiktok-2026-10-30-api-v1-3-agentic-hub-mcp",
+  "platform": "tiktok",
+  "category": "api",
+  "effective_date": "2026-10-30",
+  "rollout": "immediate",
+  "api_versions_affected": ["v1.3"],
+  "era_tag": "tiktok:2026q4-v1-3-mcp",
+  "severity": "info",
+  "summary": "TikTok API for Business v1.3 added support for registering and managing MCP servers through the My Agentic Hub module.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "What's New — TikTok API for Business v1.3",
+      "date": "2026-10-30",
+      "url": "https://business-api.tiktok.com/portal/docs/whats-new/v1.3"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

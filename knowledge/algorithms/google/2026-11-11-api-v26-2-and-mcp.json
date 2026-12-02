@@ -1,0 +1,26 @@
+{
+  "id": "google-2026-11-11-api-v26-2-and-mcp",
+  "platform": "google",
+  "category": "api",
+  "effective_date": "2026-11-11",
+  "rollout": "immediate",
+  "api_versions_affected": ["v26.0", "v26.1", "v26.2"],
+  "era_tag": "google:2026q4-v26-2",
+  "severity": "info",
+  "summary": "Google Ads API v26.2 released alongside official Google Ads MCP server integration guide for standardized LLM read/diagnostic access.",
+  "sources": [
+    {
+      "type": "official_release_notes",
+      "title": "Google Ads API Release Notes (v26.2)",
+      "date": "2026-11-11",
+      "url": "https://developers.google.com/google-ads/api/docs/release-notes"
+    },
+    {
+      "type": "official_docs",
+      "title": "Google Ads MCP server: Developer integration guide",
+      "date": "2026-11-25",
+      "url": "https://developers.google.com/google-ads/api/docs/developer-toolkit/mcp-server"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

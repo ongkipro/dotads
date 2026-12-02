@@ -1,0 +1,20 @@
+{
+  "id": "meta-2026-11-04-api-v26-v27-release",
+  "platform": "meta",
+  "category": "api",
+  "effective_date": "2026-11-04",
+  "rollout": "immediate",
+  "api_versions_affected": ["v26.0", "v27.0"],
+  "era_tag": "meta:2026q4-api-v27",
+  "severity": "breaking_api",
+  "summary": "Marketing API v27.0 released (v24.0 retired 2026-11-10): instagram explore and messenger_positions removed; lookalike_spec inherits geo dynamically; OUTCOME_SALES OS/device filters auto-enable Expanded Mobile Device Reach unless explicitly 0; product_extensions auto-enrollment requires explicit OPT_OUT when unwanted.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "Meta Marketing API v26.0 & v27.0 Changelog",
+      "date": "2026-11-04",
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

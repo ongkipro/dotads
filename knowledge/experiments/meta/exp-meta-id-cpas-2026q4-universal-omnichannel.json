@@ -1,0 +1,40 @@
+{
+  "id": "exp-meta-id-cpas-2026q4-universal-omnichannel",
+  "schemaVersion": 1,
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E2",
+  "truth_basis": "backend_reconciled",
+  "period_month": "2026-11",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_affiliate",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "20-80"
+  },
+  "hypothesis": {
+    "prediction": "Every active Shopee CPAS/affiliate campaign requires omnichannel_object and deeplink_with_web_fallback to open the Shopee mobile app.",
+    "alternatives": "Affiliate short-link redirect handling on mobile OS may open the app even when Meta creative applink_treatment is web_only.",
+    "falsification": "A live Shopee affiliate CPAS campaign operates with pixel-only product set (no omnichannel_object) and applink_treatment=web_only while still routing mobile clicks via affiliate redirect."
+  },
+  "design": {
+    "control": "Merchant CPAS 1-1-1 omnichannel_object + deeplink_with_web_fallback reference",
+    "treatment": "Read-only 4-layer audit of live Shopee affiliate CPAS campaign with pixel-only + web_only config",
+    "duration_days": 7,
+    "sample_events_band": "50-100",
+    "significant_edits_during_window": 0
+  },
+  "outcome": {
+    "verdict": "REFUTED",
+    "confounders": [
+      "Desktop/headless inspection cannot directly measure mobile OS app-arrival rate; requires mobile verification and settled affiliate commission reconciliation.",
+      "Single-account inspection (E2), not a randomized conversion lift study."
+    ],
+    "reusable_takeaway": "Do not assume every CPAS x Shopee affiliate campaign is omnichannel; inspect all 4 entity layers before planning and never overwrite a working pixel-only/web-only affiliate setup blindly."
+  }
+}

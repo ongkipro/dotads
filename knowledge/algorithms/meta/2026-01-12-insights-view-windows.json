@@ -1,0 +1,25 @@
+{
+  "id": "meta-2026-01-12-insights-view-windows",
+  "platform": "meta",
+  "category": "measurement",
+  "effective_date": "2026-01-12",
+  "rollout": "immediate",
+  "api_versions_affected": ["v24.0", "v25.0", "v26.0", "v27.0"],
+  "era_tag": "meta:2026q1-insights-windows",
+  "severity": "breaking_comparability",
+  "summary": "Ads Insights API stopped returning 7d_view and 28d_view; remaining windows are 1d_click, 7d_click, 28d_click, 1d_ev, and 1d_view. Unique-count and hourly breakdowns capped at 13 months; frequency_value at 6 months.",
+  "invalidation_scope": {
+    "downgrade_status": "WATCH_ERA_SHIFT",
+    "applies_to_before": "2026-01-12",
+    "applies_to_truth_basis": ["platform_attributed"]
+  },
+  "sources": [
+    {
+      "type": "official_developer_blog",
+      "title": "Meta Marketing API Insights Attribution Window Changes",
+      "date": "2025-10-16",
+      "url": "https://developers.facebook.com/docs/marketing-api/changelog"
+    }
+  ],
+  "last_verified": "2026-12-02"
+}

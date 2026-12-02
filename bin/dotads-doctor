@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# dotads-doctor — Read-only health check for the dotads ecosystem repository.
+set -euo pipefail
+
+resolve_path() {
+  local path="$1" link hops=0
+  while [ -L "$path" ]; do
+    link="$(readlink "$path")"
+    case "$link" in
+      /*) path="$link" ;;
+      *) path="$(dirname "$path")/$link" ;;
+    esac
+    hops=$((hops + 1))
+    [ "$hops" -le 40 ] || return 1
+  done
+  local dir
+  dir="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+  printf '%s/%s\n' "$dir" "$(basename "$path")"
+}
+
+ROOT="$(cd "$(dirname "$(resolve_path "${BASH_SOURCE[0]}")")/.." && pwd -P)"
+fail=0
+
+[ -f "$ROOT/dot-module.json" ] || { echo "FAIL: missing dot-module.json" >&2; fail=1; }
+
+if command -v node >/dev/null 2>&1; then
+  "$ROOT/bin/dotads" changelog check || fail=1
+  "$ROOT/bin/dotads" learn lint || fail=1
+else
+  echo "WARN: node not available; skipped dotads corpus validation" >&2
+fi
+
+WS="${DOTADS_WORKSPACE_ROOT:-$HOME/Documents/dotads-meta-report}"
+if [ -e "$WS" ] || [ -L "$WS" ]; then
+  if [ -L "$WS" ] || [ ! -d "$WS" ]; then
+    echo "FAIL: workspace root must be a real directory: $WS" >&2
+    fail=1
+  elif [ -z "$(find "$WS" -prune -type d -perm 0700 2>/dev/null)" ]; then
+    echo "FAIL: workspace root must have mode 0700: $WS" >&2
+    fail=1
+  fi
+fi
+
+exit "$fail"

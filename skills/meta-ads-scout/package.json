@@ -1,0 +1,8 @@
+{
+  "name": "meta-ads-scout",
+  "version": "1.0.0",
+  "description": "Official Meta Ad Library API client for bounded competitor-ad research",
+  "main": "scout.js",
+  "license": "ISC",
+  "type": "commonjs"
+}

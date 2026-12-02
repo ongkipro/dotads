@@ -1,0 +1,1866 @@
+#!/usr/bin/env bash
+# Behavioral regression suite for bin/dotads-meta.
+set -uo pipefail
+
+ROOT="${1:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
+CMD="$ROOT/bin/dotads-meta"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/dotads-meta-test.XXXXXX")"
+TMP="$(cd "$TMP" && pwd -P)"
+# HOME/cwd fixtures must retain the actual Node binary, not a configuration-dependent shim.
+dotads_test_node_dir="$(node -p 'require("node:path").dirname(process.execPath)')"
+export PATH="$dotads_test_node_dir:$PATH"
+trap 'rm -rf "$TMP"' EXIT
+
+# Never load the operator's local credentials/profiles during offline tests.
+# Resolve Node above before replacing HOME (mise shims depend on device config).
+export HOME="$TMP/home"
+mkdir -p "$HOME"
+unset DOTADS_WORKSPACE_ROOT SECRETS_ENV_FILE SECRETS_ENV_BIN ACCESS_TOKEN META_ACCESS_TOKEN
+while IFS= read -r profile_var; do unset "$profile_var"; done < <(compgen -A variable META_BM_ || true; compgen -A variable META_ACCESS_TOKEN_ || true; compgen -A variable meta_ads_ || true)
+
+f=0
+ok()  { printf '  ✓ %s\n' "$1"; }
+bad() { printf '  FAIL %s\n' "$1" >&2; f=$((f + 1)); }
+
+# 1. Surface & read-only --help check
+BEFORE="$(git -C "$ROOT" status --porcelain | sort)"
+help_out="$("$CMD" --help 2>&1 || true)"
+printf '%s' "$help_out" | grep -qE 'setup|init|validate|deploy|status|doctor|run' \
+  && ok "describes its subcommands on --help" \
+  || bad "missing usage output on --help"
+[ "$(git -C "$ROOT" status --porcelain | sort)" = "$BEFORE" ] \
+  && ok "--help does not modify the repository" \
+  || bad "--help modified the repository"
+
+"$CMD" unknown-subcommand >/dev/null 2>&1 \
+  && bad "accepted an unknown subcommand" \
+  || ok "rejects an unknown subcommand"
+
+# Pin the public command surface and reject retired naming across maintained files.
+if printf '%s' "$help_out" | grep -q '^Usage: dotads-meta ' \
+  && python3 -c "import json, sys; d = json.load(open(sys.argv[1])); assert any(c['name'] == 'dotads-meta' for c in d.get('commands', []))" "$ROOT/dot-module.json"; then
+  ok "canonical command and dot-module.json contract remain installable"
+else
+  bad "canonical command help or dot-module.json contract is incomplete"
+fi
+retired_name='meta-ads-ops'
+# Git is already required by this suite; runner images need no ripgrep install.
+# Include untracked maintained files, but leave immutable evidence out.
+retired_refs="$(git -C "$ROOT" grep -IlF --untracked --exclude-standard -- "$retired_name" . ':(exclude).delivery/**' ':(exclude)tests/dotads-meta-test' 2>&1)"
+retired_rc=$?
+if [ "$retired_rc" -eq 1 ] \
+  && [ ! -e "$ROOT/bin/$retired_name" ] && [ ! -L "$ROOT/bin/$retired_name" ] \
+  && [ ! -e "$ROOT/bin/$retired_name-test" ] && [ ! -L "$ROOT/bin/$retired_name-test" ]; then
+  ok "retired commands and references stay absent outside immutable execution evidence"
+else
+  bad "retired command or reference reintroduced (or search failed): $retired_refs"
+fi
+
+# 2. Scaffold workspace via init
+WS="$TMP/brand-alpha"
+"$CMD" init "$WS" >/dev/null 2>&1 \
+  && [ -f "$WS/brand.json" ] \
+  && [ -f "$WS/campaigns/sample-campaign.json" ] \
+  && [ -d "$WS/media" ] \
+  && grep -qxF '.meta-state.json' "$WS/.gitignore" \
+  && ok "init scaffolds brand.json, sample-campaign.json, media/, and .gitignore" \
+  || bad "init failed to scaffold workspace"
+
+# Create dummy image asset for sample campaign
+printf '\x89PNG\r\n\x1a\nfake-image-bytes' > "$WS/media/hero.jpg"
+
+# Idempotency of init without --force
+cp "$WS/brand.json" "$WS/brand.json.orig"
+"$CMD" init "$WS" >/dev/null 2>&1
+cmp -s "$WS/brand.json" "$WS/brand.json.orig" \
+  && ok "init preserves existing files without --force" \
+  || bad "init overwrote existing brand.json without --force"
+
+# 3. Offline validation passes on valid CBO OUTCOME_SALES manifest
+val_out="$("$CMD" validate "$WS/campaigns/sample-campaign.json" 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$val_out" | grep -q 'Validation PASSED' && printf '%s' "$val_out" | grep -q '50.00 USD'; then
+  ok "validate passes on valid CBO OUTCOME_SALES campaign and prints minor/major budget summary"
+else
+  bad "validate failed on valid sample campaign: $val_out"
+fi
+
+# 3b. Zero-decimal currency (IDR) explicit offset warning
+jq '.currency = "IDR"' "$WS/brand.json" > "$WS/brand-idr.json"
+idr_out="$("$CMD" validate "$WS/campaigns/sample-campaign.json" --brand "$WS/brand-idr.json" 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$idr_out" | grep -q 'offset-1 OR'; then
+  ok "validate surfaces explicit offset-1 vs /100 guidance for zero-decimal currencies (IDR)"
+else
+  bad "validate did not surface zero-decimal currency guidance for IDR: $idr_out"
+fi
+
+# 4. Trap guards in validate
+# 4a. CBO + ABO budget collision (Error 1885621 guard)
+jq '.adsets[0].daily_budget = 2000' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/cbo-abo-collision.json"
+collision_out="$("$CMD" validate "$WS/campaigns/cbo-abo-collision.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$collision_out" | grep -q '1885621'; then
+  ok "validate rejects CBO + ABO budget collision (Error 1885621 guard)"
+else
+  bad "validate allowed CBO + ABO budget collision: $collision_out"
+fi
+
+# 4b. Missing conversion_domain on OUTCOME_SALES
+jq '.conversion_domain = ""' "$WS/brand.json" > "$WS/brand-no-domain.json"
+nodomain_out="$("$CMD" validate "$WS/campaigns/sample-campaign.json" --brand "$WS/brand-no-domain.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$nodomain_out" | grep -q 'conversion_domain'; then
+  ok "validate rejects OUTCOME_SALES ad without conversion_domain"
+else
+  bad "validate allowed OUTCOME_SALES ad without conversion_domain: $nodomain_out"
+fi
+
+# 4c. DCO creative without dynamic_creative: true on ad set
+jq '.creatives[0].titles = ["Title 1", "Title 2"]' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/dco-missing-flag.json"
+dco_out="$("$CMD" validate "$WS/campaigns/dco-missing-flag.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$dco_out" | grep -q 'dynamic_creative'; then
+  ok "validate rejects DCO creative when ad set lacks dynamic_creative: true"
+else
+  bad "validate allowed DCO creative on non-dynamic ad set: $dco_out"
+fi
+
+# 4d. Missing local media file
+jq '.creatives[0].image = "media/does-not-exist.jpg"' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/missing-media.json"
+media_out="$("$CMD" validate "$WS/campaigns/missing-media.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$media_out" | grep -q 'file not found'; then
+  ok "validate rejects missing local media file"
+else
+  bad "validate allowed missing local media file: $media_out"
+fi
+
+# 4e. Flexible Ad Format (ad_format: AUTOMATIC_FORMAT) allows multi-asset creative without dynamic_creative: true
+jq '.creatives[0].titles = ["Title 1", "Title 2"] | .creatives[0].ad_format = "AUTOMATIC_FORMAT" | .adsets[0].advantage_audience = true | del(.adsets[0].attribution_spec) | .adsets[0].incremental_attribution = true' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/flexible-format.json"
+flex_out="$("$CMD" validate "$WS/campaigns/flexible-format.json" --json 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$flex_out" | jq -e '.ok == true and .algorithmAlignment.advantageStateCandidate == "ADVANTAGE_PLUS_SALES" and .algorithmAlignment.incrementalAttributionAdsets == 1' >/dev/null; then
+  ok "validate accepts ad-level Flexible Ad Format (AUTOMATIC_FORMAT) and reports ADVANTAGE_PLUS_SALES alignment"
+else
+  bad "validate rejected Flexible Ad Format or missed algorithmAlignment: $flex_out"
+fi
+
+# 4f. Classic DCO ad set (dynamic_creative: true) rejects >1 ad referencing the same DCO ad set
+jq '.creatives[0].titles = ["Title 1", "Title 2"] | .adsets[0].dynamic_creative = true | .ads += [{"key":"ad_hero_v2","name":"Ad_Hero_V2","adset":"adset_broad_id","creative":"cr_hero_v1","status":"PAUSED"}]' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/dco-multi-ad.json"
+dco_multi_out="$("$CMD" validate "$WS/campaigns/dco-multi-ad.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$dco_multi_out" | grep -q 'more than 1 ad'; then
+  ok "validate rejects >1 ad in a dynamic_creative: true ad set"
+else
+  bad "validate allowed >1 ad in a dynamic_creative: true ad set: $dco_multi_out"
+fi
+
+# 4g. Rejects legacy smart_promotion_type (v25.0-v26.0 deprecation guard)
+jq '.campaign.smart_promotion_type = "AUTOMATED_SHOPPING_ADS"' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/legacy-asc.json"
+asc_out="$("$CMD" validate "$WS/campaigns/legacy-asc.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$asc_out" | grep -q 'smart_promotion_type'; then
+  ok "validate rejects deprecated smart_promotion_type (v25.0-v26.0 guard)"
+else
+  bad "validate allowed deprecated smart_promotion_type: $asc_out"
+fi
+
+# 4h. Rejects deprecated 7d_view / 28d_view in attribution_spec
+jq '.adsets[0].attribution_spec = [{"event_type":"CLICK_THROUGH","window_days":7},{"event_type":"VIEW_THROUGH","window_days":7}]' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/deprecated-view-window.json"
+attr_out="$("$CMD" validate "$WS/campaigns/deprecated-view-window.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$attr_out" | grep -q '7d_view/28d_view'; then
+  ok "validate rejects deprecated 7d_view/28d_view attribution window"
+else
+  bad "validate allowed deprecated 7d_view attribution window: $attr_out"
+fi
+
+# 4i. Warns on deprecated standard_enhancements bundle in degrees_of_freedom_spec
+jq '.creatives[0].degrees_of_freedom_spec = {"creative_features_spec":{"standard_enhancements":{"enroll_status":"OPT_IN"}}}' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/deprecated-dof.json"
+dof_out="$("$CMD" validate "$WS/campaigns/deprecated-dof.json" 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$dof_out" | grep -q 'standard_enhancements'; then
+  ok "validate warns on deprecated standard_enhancements bundle in degrees_of_freedom_spec"
+else
+  bad "validate did not warn on deprecated standard_enhancements bundle: $dof_out"
+fi
+
+# 4j. Warns on Malaysian Malay vocabulary leak when targeting Indonesia (ID) and pushy/off-funnel CTA text in copy
+jq '.creatives[0].title = "Diskaun 50% & Penghantaran Percuma" | .creatives[0].body = "Tempah sekarang! Klik link di bawah atau chat WA sekarang juga." | .adsets[0].targeting_countries = ["ID"]' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/id-copy-lint.json"
+copy_lint_out="$("$CMD" validate "$WS/campaigns/id-copy-lint.json" --json 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$copy_lint_out" | jq -e '.ok == true and (.warnings | any(contains("Malaysian Malay term \u0027percuma\u0027"))) and (.warnings | any(contains("Malaysian Malay term \u0027penghantaran\u0027"))) and (.warnings | any(contains("Malaysian Malay term \u0027diskaun\u0027"))) and (.warnings | any(contains("pushy/off-funnel CTA text")))' >/dev/null; then
+  ok "validate warns on Malaysian Malay lexical leaks for ID market and pushy direct-click/WA CTA clutter"
+else
+  bad "validate missed ID vs MY lexical leak or pushy CTA copy warning: $copy_lint_out"
+fi
+
+# 4k. Warns on Indonesian lexical leak when targeting Malaysia (MY), mobile viewport truncation (>40/>30 chars), and missing url_tags
+jq 'del(.creatives[0].url_tags) | .creatives[0].title = "Gratis Ongkir & Diskon Gede Banget Untuk Semua Pembeli Baru Hari Ini" | .creatives[0].description = "Garansi tukar ukuran gratis sampai 30 hari penuh" | .adsets[0].targeting_countries = ["MY"]' \
+  "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/my-copy-lint.json"
+my_lint_out="$("$CMD" validate "$WS/campaigns/my-copy-lint.json" --json 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$my_lint_out" | jq -e '.ok == true and (.warnings | any(contains("Indonesian term/slang"))) and (.warnings | any(contains("40-char mobile Feed preview guideline"))) and (.warnings | any(contains("30-char mobile Feed preview guideline"))) and (.warnings | any(contains("missing \u0027url_tags\u0027"))) and (.warnings | all(contains("Andromeda NLP") | not))' >/dev/null; then
+  ok "validate warns on Indonesian slang leak for MY market, headline/description viewport truncation, and missing url_tags"
+else
+  bad "validate missed MY lexical leak, truncation, or url_tags warning: $my_lint_out"
+fi
+
+# Attribution is an alternative mode, not an additional attribution window.
+if python3 - "$CMD" "$WS" <<'PY'
+import copy, json, pathlib, re, subprocess, sys
+cmd, workspace = sys.argv[1], pathlib.Path(sys.argv[2])
+baseline = json.loads((workspace / 'campaigns/sample-campaign.json').read_text())
+windows = [{'event_type': 'CLICK_THROUGH', 'window_days': 7}]
+(workspace / 'windows.json').write_text(json.dumps(windows))
+(workspace / 'old-windows.json').write_text(json.dumps([{'event_type': 'VIEW_THROUGH', 'window_days': 28}]))
+
+def check(name, patch, valid, message=None, flags=()):
+    manifest = copy.deepcopy(baseline)
+    patch(manifest)
+    path = workspace / 'campaigns' / (name + '.json')
+    path.write_text(json.dumps(manifest))
+    result = subprocess.run([cmd, 'validate', str(path), '--json'], capture_output=True, text=True)
+    data = json.loads(result.stdout)
+    assert data['ok'] is valid and (result.returncode == 0) is valid, (name, result.stdout, result.stderr)
+    if message:
+        assert any(message in error for error in data['errors']), (name, data)
+    plan = subprocess.run([cmd, 'deploy', str(path)], capture_output=True, text=True)
+    assert (plan.returncode == 0) is valid, (name, plan.stdout, plan.stderr)
+    if valid:
+        for present, flag in flags:
+            assert (flag in plan.stdout) is present, (name, flag, plan.stdout)
+    print('    ' + name + ': PASS')
+    return data
+
+def attribution(incremental, spec=None):
+    def patch(manifest):
+        manifest['adsets'][0]['incremental_attribution'] = incremental
+        if spec is not None:
+            manifest['adsets'][0]['attribution_spec'] = spec
+        elif incremental:
+            manifest['adsets'][0].pop('attribution_spec', None)
+    return patch
+
+check('incremental-only', attribution(True), True,
+      flags=((True, '--incremental-attribution'), (False, '--attribution-spec')))
+check('window-only', lambda m: m['adsets'][0].update(attribution_spec=windows), True,
+      flags=((False, '--incremental-attribution'), (True, '--attribution-spec')))
+check('disabled-incremental-window', attribution(False, windows), True)
+check('window-file', lambda m: m['adsets'][0].update(attribution_spec='@windows.json'), True)
+for name, value in [('inline', windows), ('json-string', json.dumps(windows)), ('file', '@windows.json')]:
+    check('conflicting-attribution-' + name, attribution(True, value), False, 'cannot combine')
+check('old-window-file', lambda m: m['adsets'][0].update(attribution_spec='@old-windows.json'), False, '7d_view/28d_view')
+check('incremental-string', attribution('true'), False, 'boolean')
+check('incremental-click-goal', lambda m: (m['adsets'][0].pop('attribution_spec', None), m['adsets'][0].update(incremental_attribution=True, optimization_goal='LINK_CLICKS')), False, 'optimization_goal')
+check('incremental-cbo-bid-cap', lambda m: (m['adsets'][0].pop('attribution_spec', None), m['campaign'].update(bid_strategy='LOWEST_COST_WITH_BID_CAP'), m['adsets'][0].update(incremental_attribution=True)), False, 'bid_strategy')
+check('incremental-cbo-cost-cap', lambda m: (m['adsets'][0].pop('attribution_spec', None), m['campaign'].update(bid_strategy='COST_CAP'), m['adsets'][0].update(incremental_attribution=True)), True)
+check('incremental-abo-bid-cap', lambda m: (m['adsets'][0].pop('attribution_spec', None), m['campaign'].pop('daily_budget'), m['adsets'][0].update(daily_budget=5000, bid_strategy='LOWEST_COST_WITH_BID_CAP', bid_amount=200, incremental_attribution=True)), False, 'bid_strategy')
+check('wrong-engaged-event', lambda m: m['adsets'][0].update(attribution_spec=[{'event_type':'ENGAGED_VIEW','window_days':1}]), False, 'ENGAGED_VIDEO_VIEW')
+check('valid-engaged-event', lambda m: m['adsets'][0].update(attribution_spec=[{'event_type':'ENGAGED_VIDEO_VIEW','window_days':1}]), True)
+check('malformed-window', lambda m: m['adsets'][0].update(attribution_spec=[None]), False, 'entries require')
+check('malformed-window-json', lambda m: m['adsets'][0].update(attribution_spec='{broken'), False, 'valid JSON')
+
+poll = {'video_data': {'poll_spec': {'question':'Choose a color'}}}
+(workspace / 'poll.json').write_text(json.dumps(poll))
+check('retired-poll-direct', lambda m: m['creatives'][0].update(poll_spec={}), False, 'not forwarded')
+check('unsupported-components', lambda m: m['creatives'][0].update(interactive_components_spec=[]), False, 'not forwarded')
+check('retired-poll-raw', lambda m: m['creatives'][0].update(object_story_spec=poll), False, 'retired across API')
+check('retired-poll-file', lambda m: m['creatives'][0].update(object_story_spec='@poll.json'), False, 'retired across API')
+check('retired-poll-component', lambda m: m['creatives'][0].update(asset_feed_spec={'interactive_components_spec':[{'type':'poll'}]}), False, 'retired across API')
+check('poll-word-in-copy', lambda m: m['creatives'][0].update(body='Our customer poll inspired these colors.'), True)
+web = check('web-only-scope-review', lambda m: m['creatives'][0].update(applink_treatment='web_only'), True)
+assert any('Web and App' in warning for warning in web['warnings'])
+
+def raw_targeting(value, shortcut=None):
+    def patch(manifest):
+        manifest['campaign']['special_ad_categories'] = ['HOUSING']
+        adset = manifest['adsets'][0]
+        adset.pop('targeting_countries')
+        adset['targeting'] = value
+        if shortcut is not None:
+            adset['advantage_audience'] = shortcut
+    return patch
+
+targeting = {'geo_locations': {'countries': ['US']}, 'custom_audiences': [{'id':'123'}]}
+check('hef-cli-default', raw_targeting(targeting), True)
+for i, bad_target in enumerate(([], 1, '[]', 'null', 'true', '1')):
+    check('targeting-wrong-shape-' + str(i), raw_targeting(bad_target), False, 'JSON object')
+(workspace / 'bad-targeting.json').write_text('[]')
+check('targeting-file-wrong-shape', raw_targeting('@bad-targeting.json'), False, 'JSON object')
+(workspace / 'good-targeting.json').write_text(json.dumps(targeting))
+check('targeting-file-object', raw_targeting('@good-targeting.json'), True)
+check('targeting-json-object', raw_targeting(json.dumps(targeting)), True)
+check('automation-wrong-shape', raw_targeting(dict(targeting, targeting_automation=[])), False, 'JSON object')
+check('invalid-audience-shortcut', raw_targeting(targeting, 'true'), False, 'boolean')
+nested = dict(targeting, targeting_automation={'advantage_audience':0})
+candidate = check('nested-audience-overrides-optin', raw_targeting(nested, True), True)
+assert candidate['algorithmAlignment']['advantageStateCandidate'] == 'MANUAL_OR_HYBRID'
+assert candidate['algorithmAlignment']['verifiedWithMeta'] is False
+check('invalid-nested-audience', raw_targeting(dict(targeting, targeting_automation={'advantage_audience':True})), False, 'must be 0 or 1')
+for field in ('object_story_spec', 'asset_feed_spec'):
+    for i, value in enumerate(([], 'null', '1', '@bad-targeting.json')):
+        check(field + '-wrong-shape-' + str(i), lambda m: m['creatives'][0].update({field:value}), False, 'JSON object')
+check('raw-story-object', lambda m: m['creatives'][0].update(object_story_spec={'link_data':{'link':'https://example.com/product','message':'Verified product information.'}}), True)
+
+# Execute the documented campaign examples rather than trusting their prose.
+tutorial = pathlib.Path(cmd).parent.parent / 'skills/meta-ads-cli/references/rules-and-tutorial.md'
+recipes = [json.loads(block) for block in re.findall(r'```json\n(.*?)\n```', tutorial.read_text(), re.S)]
+recipes = [recipe for recipe in recipes if 'campaign' in recipe]
+assert len(recipes) == 5
+for i, recipe in enumerate(recipes, 1):
+    for creative in recipe['creatives']:
+        refs = [creative.get('image'), creative.get('video')] + creative.get('images', []) + creative.get('videos', [])
+        for ref in filter(None, refs):
+            asset = workspace / ref
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_bytes(b'test-synthetic-media-for-offline-plan')
+    res = check('documented-recipe-' + str(i), lambda manifest: manifest.update(recipe), True)
+    if i == 5:
+        assert res['warnings'] == [], ('CPAS Golden Standard recipe 5 must have zero warnings', res['warnings'])
+
+# Verify CPAS 1-1-1 guardrails: GUIDED_CREATION, promoted_object/template_url_spec validation, and leakage warnings.
+cpas_recipe = copy.deepcopy(recipes[4])
+check('cpas-guided-creation-flag', lambda m: m.update(copy.deepcopy(cpas_recipe)), True,
+      flags=((True, '--smart-promotion-type'), (True, 'GUIDED_CREATION'), (False, '--conversion-domain')))
+check('cpas-bad-campaign-promoted', lambda m: (m.update(copy.deepcopy(cpas_recipe)), m['campaign'].update(promoted_object={'product_catalog_id':'abc'})), False, 'numeric digits')
+check('cpas-bad-template-app-id', lambda m: (m.update(copy.deepcopy(cpas_recipe)), m['creatives'][0].update(template_url_spec={'config':{'app_id':'not-digits'}})), False, 'numeric digits')
+check('cpas-missing-top-level-product-set', lambda m: (m.update(copy.deepcopy(cpas_recipe)), m['creatives'][0].pop('product_set_id', None)), False, "requires top-level 'product_set_id'")
+check('cpas-adv-audience-age-max-under-65', lambda m: (m.update(copy.deepcopy(cpas_recipe)), m['adsets'][0]['targeting'].update(age_max=54)), False, 'age_max (54) < 65 with Advantage+ Audience')
+check('cpas-omnichannel-without-campaign-catalog', lambda m: (m.update(copy.deepcopy(cpas_recipe)), m['campaign'].pop('promoted_object', None)), False, "requires 'campaign.promoted_object.product_catalog_id'")
+
+def patch_cpas_leakage(m):
+    m.update(copy.deepcopy(cpas_recipe))
+    m['creatives'][0]['applink_treatment'] = 'automatic'
+    m['creatives'][0].pop('template_url_spec', None)
+    m['creatives'][0].pop('url_tags', None)
+    m['creatives'][0]['format_transformation_spec'] = [{'data_source': [], 'format': 'da_collection'}]
+    m['creatives'][0]['object_story_spec']['template_data']['description'] = '{{product.price}}'
+    m['creatives'][0]['object_story_spec']['template_data']['message'] = '𝙄𝙣𝙞 promo spesial hari ini.'
+    m['creatives'].append({
+        'key': 'cr_cpas_col_video',
+        'name': 'Cr_CPAS_CollectionVideo',
+        'product_set_id': '234567890123456',
+        'applink_treatment': 'deeplink_with_web_fallback',
+        'url_tags': 'utm_source=facebook-ca&utm_medium=seller',
+        'object_story_spec': {
+            'page_id': '1122334455',
+            'template_data': {
+                'call_to_action': {'type': 'SHOP_NOW'},
+                'description': '{{product.current_price strip_zeros}}',
+                'format_option': 'collection_video',
+                'link': 'http://shopee.co.id/',
+                'message': 'Koleksi perawatan harian.'
+            }
+        }
+    })
+    m['adsets'][0]['targeting']['device_platforms'] = ['mobile', 'desktop']
+    m['adsets'][0]['targeting']['publisher_platforms'] = ['facebook', 'instagram', 'audience_network']
+    m['adsets'][0]['targeting']['facebook_positions'] = ['feed', 'story', 'instream_video']
+    m['ads'].append({
+        'key': 'ad_cpas_col_video',
+        'name': 'Ad_CPAS_CollectionVideo',
+        'adset': 'adset_cpas_pros_mobile_fb',
+        'creative': 'cr_cpas_col_video',
+        'status': 'PAUSED'
+    })
+
+leak_res = check('cpas-leakage-warnings', patch_cpas_leakage, True)
+w_joined = ' | '.join(leak_res['warnings'])
+for expected_warn in (
+    'device_platforms should be ["mobile"] only',
+    "includes 'audience_network' or 'messenger'",
+    "includes 'instagram'",
+    'low-intent positions (story, instream_video)',
+    'mixing CAROUSEL_DPA (carousel_images_multi_items) and COLLECTION_VIDEO',
+    "applink_treatment should be 'deeplink_with_web_fallback'",
+    "'template_url_spec.config.app_id'",
+    "missing 'url_tags'",
+    "prefer '{{product.current_price strip_zeros}}'",
+    'includes Collection FORMAT_AUTOMATION',
+    "should use 'dotads: Carousel | <Product/Angle>' or 'dotads: Collection | <Product/Angle>'",
+    'Unicode mathematical alphanumeric characters',
+):
+    assert expected_warn in w_joined, (expected_warn, leak_res['warnings'])
+
+def patch_web_sales_guardrails(m):
+    m['campaign']['name'] = 'Sales_CBO_Unprefixed'
+    as0 = m['adsets'][0]
+    as0['optimization_goal'] = 'VALUE'
+    as0['advantage_audience'] = False
+    as0.pop('targeting_countries', None)
+    as0['targeting'] = {
+        'geo_locations': {'countries': ['ID']},
+        'age_min': 22,
+        'age_max': 54,
+        'publisher_platforms': ['facebook'],
+        'device_platforms': ['mobile'],
+        'targeting_automation': {'advantage_audience': 0},
+    }
+    as0['attribution_spec'] = [
+        {'event_type': 'CLICK_THROUGH', 'window_days': 7},
+        {'event_type': 'VIEW_THROUGH', 'window_days': 1},
+    ]
+    base_ad = copy.deepcopy(m['ads'][0])
+    for idx in range(2, 8):
+        extra = copy.deepcopy(base_ad)
+        extra['key'] = f'ad_extra_{idx}'
+        extra['name'] = f'Ad Extra {idx}'
+        m['ads'].append(extra)
+
+web_guard_res = check('web-sales-guardrails', patch_web_sales_guardrails, True)
+wg_joined = ' | '.join(web_guard_res['warnings'])
+for expected_wg in (
+    "does not start with 'dotads: '; dotads-meta deploy will automatically prefix it as 'dotads: Sales_CBO_Unprefixed'",
+    'Website Sales guardrail: Advantage+ Audience is explicitly disabled',
+    'Website Sales guardrail: targeting.publisher_platforms restricts delivery to Facebook without Instagram',
+    'Website Sales guardrail: attribution_spec includes VIEW_THROUGH (1d_view)',
+    "Website Sales guardrail: optimization_goal 'VALUE' with 'LOWEST_COST_WITHOUT_CAP'",
+    'Website Sales guardrail: 7 ads are assigned to a single ad set',
+):
+    assert expected_wg in wg_joined, (expected_wg, web_guard_res['warnings'])
+wg_deploy = json.loads(subprocess.run([cmd, 'deploy', str(workspace / 'campaigns/web-sales-guardrails.json'), '--json'], capture_output=True, text=True, check=True).stdout)
+camp_cmd = wg_deploy['steps'][0]['command']
+assert camp_cmd[camp_cmd.index('--name') + 1] == 'dotads: Sales_CBO_Unprefixed', camp_cmd
+PY
+then
+  ok "attribution, current payload boundaries, and documented recipes validate and dry-run offline"
+else
+  bad "attribution compatibility regression"
+fi
+
+# 5. Mock `meta` and `secrets-env` binaries for setup, dry-run, deploy --apply, state resume, drift detection, and media hash dedup
+MOCK_BIN="$TMP/mock-bin"
+META_LOG="$TMP/meta-invocations.log"
+mkdir -p "$MOCK_BIN"
+
+cat > "$MOCK_BIN/secrets-env" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "get" ] && [ "${2:-}" = "META_ACCESS_TOKEN" ]; then
+  printf 'MOCK_SYSTEM_USER_TOKEN_SECRET_999\n'
+  exit 0
+fi
+exit 1
+EOF
+chmod +x "$MOCK_BIN/secrets-env"
+
+cat > "$MOCK_BIN/meta" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "${1:-}" = "--version" ]; then
+  echo "meta, version 1.3.1"
+  exit 0
+fi
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  if [ -n "${ACCESS_TOKEN:-}" ]; then
+    echo "Authenticated via ACCESS_TOKEN"
+    exit 0
+  fi
+  echo "Not authenticated. Set the ACCESS_TOKEN environment variable."
+  exit 0
+fi
+
+if [ -n "${EXPECTED_AD_ACCOUNT_ID:-}" ] && [ "${AD_ACCOUNT_ID:-}" != "$EXPECTED_AD_ACCOUNT_ID" ]; then
+  echo "Wrong ad account environment" >&2
+  exit 98
+fi
+if [ "${EXPECTED_BUSINESS_ID+x}" = x ] && [ "${BUSINESS_ID:-}" != "$EXPECTED_BUSINESS_ID" ]; then
+  echo "Wrong business environment" >&2
+  exit 98
+fi
+
+# Record invocation args and verify ACCESS_TOKEN is in env, never in args
+printf 'TOKEN_LEN=%d ARGS=%s\n' "${#ACCESS_TOKEN}" "$*" >> "$META_LOG"
+case "$*" in
+  *MOCK_SYSTEM_USER_TOKEN_SECRET_999*)
+    echo "SECRET LEAKED IN CLI ARGS" >&2
+    exit 99
+    ;;
+esac
+
+# Verify global flags precede `ads`
+if [ "${1:-}" != "--output" ] || [ "${2:-}" != "json" ] || [ "${3:-}" != "--no-input" ] || [ "${4:-}" != "ads" ]; then
+  echo "Invalid global flag ordering: $*" >&2
+  exit 2
+fi
+
+case "$*" in
+  *" campaign create "*)
+    printf '[\n  {\n    "id": "camp_1001",\n    "name": "Sales_CBO_Launch"\n  }\n]\n'
+    ;;
+  *" creative create "*)
+    if [[ "$*" == *"--image-hash"* ]]; then
+      printf '[\n  {\n    "id": "cr_2002",\n    "image_hash": "hash_hero_abc123"\n  }\n]\n'
+    else
+      printf '[\n  {\n    "id": "cr_2001",\n    "image_hash": "hash_hero_abc123"\n  }\n]\n'
+    fi
+    ;;
+  *" adset create "*)
+    printf '[\n  {\n    "id": "adset_3001",\n    "name": "AdSet_Broad_ID"\n  }\n]\n'
+    ;;
+  *" ad create "*)
+    printf '[\n  {\n    "id": "ad_4001",\n    "name": "Ad_Hero_V1"\n  }\n]\n'
+    ;;
+  *" campaign list"*)
+    printf '[\n  {\n    "id": "camp_1001"\n  }\n]\n'
+    ;;
+  *" insights "*)
+    printf '[{"account_id":"act_1234567890","account_currency":"USD","ad_id":"ad_live_1","ad_name":"Ad_Live_Pulled","spend":"100","impressions":"12000","frequency":"1.4","outbound_clicks":"200","actions":[{"action_type":"purchase","value":"5"}],"action_values":[{"action_type":"purchase","value":"500"}]},{"account_id":"act_1234567890","account_currency":"USD","ad_id":"ad_early_1","ad_name":"Ad_Early_Learning","spend":"20","impressions":"2000","frequency":"1.1","outbound_clicks":"25"},{"account_id":"act_1234567890","account_currency":"USD","ad_id":"ad_fatigue_1","ad_name":"Ad_Fatigued_V1","spend":"100","impressions":"15000","frequency":"2.9","outbound_clicks":"150","actions":[{"action_type":"purchase","value":"1"}],"action_values":[{"action_type":"purchase","value":"100"}]}]\n'
+    ;;
+  *)
+    echo "Unexpected mock meta command: $*" >&2
+    exit 3
+    ;;
+esac
+EOF
+chmod +x "$MOCK_BIN/meta"
+
+export META_ADS_BIN="$MOCK_BIN/meta"
+export SECRETS_ENV_BIN="$MOCK_BIN/secrets-env"
+export META_LOG
+
+# Invalid input must stop before credential lookup, state creation, or API work.
+cat > "$MOCK_BIN/forbidden-secrets" <<'EOF'
+#!/usr/bin/env bash
+touch "$META_LOG.secret-attempt"
+exit 1
+EOF
+chmod +x "$MOCK_BIN/forbidden-secrets"
+invalid_apply="$(SECRETS_ENV_BIN="$MOCK_BIN/forbidden-secrets" "$CMD" deploy "$WS/campaigns/conflicting-attribution-inline.json" --apply 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$invalid_apply" | grep -q 'cannot combine' \
+  && [ ! -e "$META_LOG" ] && [ ! -e "$META_LOG.secret-attempt" ] \
+  && [ ! -e "$WS/.meta-state.json" ] && [ ! -e "$WS/.dotads-meta.lock" ]; then
+  ok "conflicting attribution blocks apply before credentials, state, lock, or API calls"
+else
+  bad "invalid attribution reached deployment side effects: $invalid_apply"
+fi
+
+# 5a. setup subcommand detects installed meta-ads CLI and prepares ~/Documents/dotads-meta-report (0700)
+SETUP_HOME="$TMP/setup-home"
+mkdir -p "$SETUP_HOME"
+setup_out="$(HOME="$SETUP_HOME" "$CMD" setup 2>&1)"
+setup_ws_mode="$(python3 -c 'import os, stat, sys; print(oct(stat.S_IMODE(os.lstat(sys.argv[1]).st_mode)))' "$SETUP_HOME/Documents/dotads-meta-report" 2>/dev/null || true)"
+HOME="$SETUP_HOME" "$CMD" init act_987654321--brand-alpha >/dev/null 2>&1
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$setup_out" | grep -q 'already installed' \
+  && [ "$setup_ws_mode" = "0o700" ] \
+  && [ -f "$SETUP_HOME/Documents/dotads-meta-report/act_987654321--brand-alpha/brand.json" ] \
+  && jq -e '.ad_account_id == "act_987654321" and .brand == "brand-alpha"' "$SETUP_HOME/Documents/dotads-meta-report/act_987654321--brand-alpha/brand.json" >/dev/null; then
+  ok "setup detects already-installed meta-ads binary and prepares ~/Documents/dotads-meta-report (0700)"
+else
+  bad "setup or default workspace root failed: $setup_out (mode=$setup_ws_mode)"
+fi
+
+# 5a2. Real filesystem and child-process contracts for workspace setup/init.
+python3 - "$CMD" "$TMP" <<'PYTEST'
+import json, os, pathlib, stat, subprocess, sys
+cmd, base = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]) / 'workspace-contract'
+base.mkdir()
+env = dict(os.environ)
+for key in ('DOTADS_WORKSPACE_ROOT', 'NODE_OPTIONS'):
+    env.pop(key, None)
+def run(args, home, **options):
+    home.mkdir(parents=True, exist_ok=True)
+    return subprocess.run([str(cmd), *args], env=dict(env, HOME=str(home), **options.pop('extra', {})),
+                          text=True, capture_output=True, timeout=30, **options)
+home, cwd = base / 'routing-home', base / 'cwd'
+cwd.mkdir()
+slug = 'act_321--brand'
+(cwd / slug).mkdir()
+r = run(['init', slug], home, cwd=cwd)
+workspace = home / 'Documents/dotads-meta-report' / slug
+assert r.returncode == 0 and (workspace / 'brand.json').exists(), r.stderr
+assert not (cwd / slug / 'brand.json').exists()
+brand = json.loads((workspace / 'brand.json').read_text())
+assert brand['ad_account_id'] == 'act_321' and brand['brand'] == 'brand'
+(workspace / '.meta-state.json').write_text('{"keep":true}')
+before = {p: p.read_bytes() for p in workspace.rglob('*') if p.is_file()}
+assert run(['init', slug], home, cwd=cwd).returncode == 0
+assert all(p.read_bytes() == data for p, data in before.items())
+assert run(['init', './local-brand'], home, cwd=cwd).returncode == 0
+assert (cwd / 'local-brand/brand.json').exists()
+for case in ('root-link', 'root-dangling', 'root-file', 'account-link', 'media-link', 'brand-link'):
+    h = base / case
+    documents = h / 'Documents'
+    documents.mkdir(parents=True)
+    report = documents / 'dotads-meta-report'
+    external = h / 'other-data'
+    external.mkdir(mode=0o755)
+    (external / 'keep.txt').write_text('preserve')
+    if case.startswith('root-'):
+        if case == 'root-file': report.write_text('preserve')
+        else: report.symlink_to(external if case == 'root-link' else h / 'missing', target_is_directory=True)
+    else:
+        report.mkdir(mode=0o700)
+        account = report / slug
+        if case == 'account-link': account.symlink_to(external, target_is_directory=True)
+        else:
+            account.mkdir()
+            if case == 'media-link': (account / 'media').symlink_to(external, target_is_directory=True)
+            else: (account / 'brand.json').symlink_to(external / 'keep.txt')
+    result = run(['init', slug, '--force'], h, cwd=cwd)
+    assert result.returncode != 0, case
+    assert sorted(p.name for p in external.iterdir()) == ['keep.txt'], case
+    assert (external / 'keep.txt').read_text() == 'preserve' and stat.S_IMODE(external.stat().st_mode) == 0o755, case
+    assert not (h / 'missing').exists()
+for effect in ('denied', 'noop'):
+    h = base / ('chmod-' + effect)
+    root = h / 'Documents/dotads-meta-report'
+    root.mkdir(parents=True, mode=0o755)
+    root.chmod(0o755)
+    hook = h / 'fs-fixture.cjs'
+    hook.write_text("require('fs').fchmodSync = () => { " +
+                    ("throw Object.assign(new Error('fixture EPERM'), {code:'EPERM'});" if effect == 'denied' else '') + ' };\n')
+    result = run(['init', slug], h, cwd=cwd, extra={'NODE_OPTIONS': '--require=' + str(hook)})
+    assert result.returncode != 0 and not (root / slug).exists(), effect
+    assert stat.S_IMODE(root.stat().st_mode) == 0o755
+
+# Fake provider processes; only dotads-meta itself and the filesystem are real.
+provider = r'''
+import json, os, pathlib, sys
+home = pathlib.Path(os.environ['HOME'])
+kind = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+log = home / 'calls.jsonl'
+past = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+with log.open('a') as f: f.write(json.dumps([kind, *args]) + '\n')
+case = os.environ['SETUP_CASE']
+shared = pathlib.Path(os.environ['PIPX_SHARED_LIBS'])
+if kind == 'meta':
+    if (home / 'installed').exists(): print('meta, version ' + ('11.3.1' if case == 'wrong-version' else '1.3.1')); sys.exit(0)
+    sys.exit(1)
+if kind == 'pipx' and args == ['--version']: print('1.4.3'); sys.exit(0)
+if kind == 'pipx' and args[:1] == ['environment']: print(shared); sys.exit(0)
+if kind == 'pipx' and args[:1] == ['install']:
+    count = sum(x[:2] == ['pipx', 'install'] for x in past)
+    if case == 'missing-binary': sys.exit(0)
+    if case in ('install-success', 'wrong-version') or (case == 'recovery-success' and count == 1):
+        (home / 'installed').touch(); sys.exit(0)
+    sys.exit(7)
+if kind == 'python3':
+    (shared / 'bin').mkdir(parents=True, exist_ok=True)
+    (shared / 'bin/python').touch()
+    sys.exit(9 if case == 'venv-failed' else 0)
+if kind == 'pip':
+    if case == 'bootstrap-failed': sys.exit(8)
+    (shared / 'bin/pip').touch(); sys.exit(0)
+sys.exit(99)
+'''
+for case in ('install-success', 'missing-binary', 'wrong-version', 'recovery-success', 'venv-failed', 'bootstrap-failed', 'retry-failed', 'shared-healthy', 'no-bootstrap'):
+    h = base / case
+    fake = h / 'fake-bin'
+    fake.mkdir(parents=True)
+    shared = h / 'custom-pipx/shared'
+    bootstrap = h / '.local/share/pipx-bootstrap/bin/pip'
+    commands = [fake / 'meta', fake / 'pipx', fake / 'python3']
+    if case != 'no-bootstrap':
+        bootstrap.parent.mkdir(parents=True)
+        commands.append(bootstrap)
+    if case == 'shared-healthy':
+        (shared / 'bin').mkdir(parents=True)
+        (shared / 'bin/pip').touch()
+    for executable in commands:
+        executable.write_text('#!' + sys.executable + '\n' + provider)
+        executable.chmod(0o755)
+    result = run(['setup'], h, cwd=cwd, extra={
+        'PATH': str(fake) + os.pathsep + env['PATH'], 'META_ADS_BIN': str(fake / 'meta'),
+        'SETUP_CASE': case, 'PIPX_HOME': str(h / 'custom-pipx'), 'PIPX_SHARED_LIBS': str(shared)})
+    assert (result.returncode == 0) == (case in ('install-success', 'recovery-success')), (case, result.stderr)
+    calls = [json.loads(x) for x in (h / 'calls.jsonl').read_text().splitlines()]
+    installs = sum(x[:2] == ['pipx', 'install'] for x in calls)
+    assert installs == (2 if case in ('recovery-success', 'retry-failed') else 1), (case, calls)
+    if case == 'venv-failed': assert not any(x[0] == 'pip' for x in calls), calls
+    if case in ('shared-healthy', 'no-bootstrap', 'install-success', 'missing-binary', 'wrong-version'):
+        assert not any(x[0] in ('python3', 'pip') for x in calls), calls
+    assert not (h / '.local/share/pipx/shared').exists(), case
+print('PASS workspace routing, preservation, symlink/permission rejection and bounded pipx recovery with custom paths')
+PYTEST
+if [ "$?" -eq 0 ]; then
+  ok "workspace setup/init public filesystem and process contracts"
+else
+  bad "workspace setup/init contract failed"
+fi
+
+# 5b. Dry-run makes zero calls to meta CLI and forces PAUSED even if manifest has ACTIVE
+jq '.campaign.status = "ACTIVE" | .ads[0].status = "ACTIVE"' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/active-manifest.json"
+dry_out="$("$CMD" deploy "$WS/campaigns/active-manifest.json" 2>&1)"
+if [ "$?" -eq 0 ] \
+  && [ ! -f "$META_LOG" ] \
+  && [ ! -f "$WS/.meta-state.json" ] \
+  && printf '%s' "$dry_out" | grep -q 'PAUSED FORCED' \
+  && ! printf '%s' "$dry_out" | grep -q -- '--status ACTIVE'; then
+  ok "deploy without --apply performs a dry-run, forces PAUSED status, and makes zero API calls"
+else
+  bad "dry-run failed or leaked ACTIVE / API calls: $dry_out"
+fi
+
+# 5c. Deploy with --apply executes L3->L1, injects secret via env only, and writes .meta-state.json
+apply_out="$("$CMD" deploy "$WS/campaigns/active-manifest.json" --apply 2>&1)"
+if [ "$?" -eq 0 ] \
+  && [ -f "$WS/.meta-state.json" ] \
+  && [ "$(wc -l < "$META_LOG" | tr -d ' ')" -eq 4 ] \
+  && ! printf '%s' "$apply_out" | grep -q 'MOCK_SYSTEM_USER_TOKEN_SECRET_999' \
+  && jq -e '.campaigns.camp_sales_cbo.id == "camp_1001" and .creatives.cr_hero_v1.id == "cr_2001" and .adsets.adset_broad_id.id == "adset_3001" and .ads.ad_hero_v1.id == "ad_4001"' "$WS/.meta-state.json" >/dev/null; then
+  ok "deploy --apply creates campaign->creative->adset->ad and persists .meta-state.json"
+else
+  bad "deploy --apply failed: $apply_out"
+fi
+
+# 5d. Idempotent re-run of deploy --apply skips all 4 steps
+"$CMD" deploy "$WS/campaigns/active-manifest.json" --apply >/dev/null 2>&1
+if [ "$(wc -l < "$META_LOG" | tr -d ' ')" -eq 4 ]; then
+  ok "re-running deploy --apply is idempotent and skips already-created entities"
+else
+  bad "re-running deploy --apply called meta CLI again ($(wc -l < "$META_LOG") lines)"
+fi
+
+# 5d2. Ad set with a ROAS floor goes through the installed SDK (the meta CLI cannot send bid_constraints): the
+# payload must stay PAUSED without --activate, carry the 10,000-scaled floor, never print the token, and never
+# reach the network (a recording stand-in replaces the SDK interpreter). Runs in a private copy of the workspace
+# so the shared deploy state used by the surrounding cases is untouched.
+SDKWS="$TMP/sdk-workspace"; rm -rf "$SDKWS"; cp -R "$WS" "$SDKWS"; rm -f "$SDKWS/.meta-state.json" "$SDKWS/.dotads-meta.lock"
+SDK_LOG="$TMP/sdk-payloads.jsonl"
+cat > "$MOCK_BIN/fake-sdk-python" <<'EOF'
+#!/usr/bin/env python3
+import json, os, sys
+req = json.load(sys.stdin)
+with open(os.environ['SDK_LOG'], 'a') as handle:
+    handle.write(json.dumps({'token_present': bool(os.environ.get('ACCESS_TOKEN')), 'req': req}) + '\n')
+print(json.dumps({'id': 'adset_sdk_9001'}))
+EOF
+cat > "$MOCK_BIN/failing-sdk-python" <<'EOF'
+#!/usr/bin/env python3
+import sys
+sys.stderr.write('Meta error: rate limit')
+sys.exit(3)
+EOF
+chmod +x "$MOCK_BIN/fake-sdk-python" "$MOCK_BIN/failing-sdk-python"
+jq '.campaign.bid_strategy = "LOWEST_COST_WITH_MIN_ROAS" | .adsets[0].optimization_goal = "VALUE" | .adsets[0].roas_average_floor = 25000 | .adsets[0].status = "ACTIVE"' "$WS/campaigns/sample-campaign.json" > "$SDKWS/campaigns/roas-manifest.json"
+rm -f "$SDK_LOG"
+META_LOG_SHARED="$META_LOG"; META_LOG="$TMP/meta-invocations-sdk.log"; export META_LOG
+sdk_out="$(cd "$SDKWS" && SDK_LOG="$SDK_LOG" DOTADS_META_PYTHON="$MOCK_BIN/fake-sdk-python" "$CMD" deploy "$SDKWS/campaigns/roas-manifest.json" --apply 2>&1)"
+sdk_rc=$?
+if [ "$sdk_rc" -eq 0 ] && [ -s "$SDK_LOG" ] \
+  && jq -s -e 'length == 1 and .[0].req.params.status == "PAUSED" and .[0].req.params.bid_constraints.roas_average_floor == 25000 and .[0].token_present == true and (.[0].req.params | has("access_token") | not)' "$SDK_LOG" >/dev/null \
+  && ! printf '%s' "$sdk_out" | grep -q 'MOCK_SYSTEM_USER_TOKEN_SECRET_999'; then
+  ok "ROAS-floor ad set is created through the SDK as PAUSED with the scaled bid_constraints and no token in output"
+else
+  bad "SDK ad set path unsafe or wrong (rc=$sdk_rc): $sdk_out; payload: $(cat "$SDK_LOG" 2>/dev/null)"
+fi
+rm -f "$SDKWS/.meta-state.json" "$SDKWS/.dotads-meta.lock"
+fail_out="$(cd "$SDKWS" && DOTADS_META_PYTHON="$MOCK_BIN/failing-sdk-python" "$CMD" deploy "$SDKWS/campaigns/roas-manifest.json" --apply 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$fail_out" | grep -q "Deployment lock retained" && ! printf '%s' "$fail_out" | grep -q 'MOCK_SYSTEM_USER_TOKEN_SECRET_999'; then
+  ok "a failing SDK ad set call stops with the deployment lock retained and no token in output"
+else
+  bad "failing SDK ad set call was not handled safely: $fail_out"
+fi
+# 5d3. CPAS PCA Unified campaign + catalog/deep-link creative + omnichannel ad set go through the installed SDK
+# with is_pca_unified=true, promoted_object on the campaign, template_url_spec + format_transformation_spec on the
+# creative, and ad_set_goal={type:0} + omnichannel_object on the ad set (PAUSED).
+rm -rf "$SDKWS/.meta-state.json" "$SDKWS/.dotads-meta.lock" "$SDK_LOG"
+jq '.campaign.is_pca_unified = true | .campaign.smart_promotion_type = "GUIDED_CREATION" | .campaign.promoted_object = {"product_catalog_id": "123456789012345", "smart_pse_enabled": false} | .campaign.status = "ACTIVE" | .creatives[0].product_set_id = "234567890123456" | .creatives[0].applink_treatment = "deeplink_with_web_fallback" | .creatives[0].template_url_spec = {"config": {"app_id": "957549474255294"}} | .creatives[0].contextual_multi_ads = {"enroll_status": "OPT_IN"} | .creatives[0].format_transformation_spec = [{"data_source": ["catalog"], "format": "CAROUSEL"}, {"data_source": ["catalog"], "format": "CATALOG_SINGLE_MEDIA"}] | .creatives[0].object_story_spec = {"page_id": "1122334455", "template_data": {"call_to_action": {"type": "SHOP_NOW"}, "description": "{{product.current_price strip_zeros}}", "format_option": "carousel_images_multi_items", "link": "http://shopee.co.id/", "message": "Promo resmi Shopee Official Store.", "multi_share_end_card": false, "name": "{{product.name}}"}} | .adsets[0].ad_set_goal = {"type": 0} | .adsets[0].promoted_object = {"custom_event_type": "PURCHASE", "product_set_id": "234567890123456", "smart_pse_enabled": false, "omnichannel_object": {"app": [{"application_id": "957549474255294", "custom_event_type": "PURCHASE", "object_store_urls": ["http://play.google.com/store/apps/details?id=com.shopee.id", "http://itunes.apple.com/app/id959841443"]}], "pixel": [{"custom_event_type": "PURCHASE", "pixel_id": "466924370133774"}]}} | .adsets[0].status = "ACTIVE"' "$WS/campaigns/sample-campaign.json" > "$SDKWS/campaigns/cpas-sdk-manifest.json"
+cpas_sdk_out="$(cd "$SDKWS" && SDK_LOG="$SDK_LOG" DOTADS_META_PYTHON="$MOCK_BIN/fake-sdk-python" "$CMD" deploy "$SDKWS/campaigns/cpas-sdk-manifest.json" --apply 2>&1)"
+cpas_sdk_rc=$?
+if [ "$cpas_sdk_rc" -eq 0 ] && [ -s "$SDK_LOG" ] \
+  && jq -s -e 'length == 3 and .[0].req.params.status == "PAUSED" and .[0].req.params.is_pca_unified == true and .[0].req.params.promoted_object.product_catalog_id == "123456789012345" and .[1].req.params.product_set_id == "234567890123456" and .[1].req.params.template_url_spec.config.app_id == "957549474255294" and (.[1].req.params.format_transformation_spec | length == 2) and .[1].req.params.format_transformation_spec[0].format == "carousel" and .[1].req.params.asset_feed_spec.ad_formats == ["CAROUSEL"] and .[1].req.params.contextual_multi_ads.enroll_status == "OPT_IN" and .[2].req.params.status == "PAUSED" and .[2].req.params.ad_set_goal.type == 0 and .[2].req.params.promoted_object.omnichannel_object.app[0].application_id == "957549474255294" and .[0].token_present == true and .[1].token_present == true and .[2].token_present == true' "$SDK_LOG" >/dev/null \
+  && ! printf '%s' "$cpas_sdk_out" | grep -q 'MOCK_SYSTEM_USER_TOKEN_SECRET_999'; then
+  ok "CPAS PCA Unified campaign, catalog/deep-link creative, and omnichannel ad set are created through the SDK with is_pca_unified=true, template_url_spec, format_transformation_spec, and ad_set_goal={type:0}"
+else
+  bad "CPAS SDK campaign/creative/adset path unsafe or wrong (rc=$cpas_sdk_rc): $cpas_sdk_out; payload: $(cat "$SDK_LOG" 2>/dev/null)"
+fi
+# 5d4. In-place creative hot-swap (--hot-swap-creative) creates the new creative and updates Ad(ad_id) without recreating Campaign or Ad Set
+rm -f "$SDK_LOG"
+jq '.creatives[0].key = "cr_hero_v2_hotswap" | .creatives[0].name = "Creative_Hero_V2_HotSwap" | .ads[0].creative = "cr_hero_v2_hotswap"' "$SDKWS/campaigns/cpas-sdk-manifest.json" > "$SDKWS/campaigns/cpas-hotswap-manifest.json"
+hotswap_plan="$(cd "$SDKWS" && "$CMD" deploy "$SDKWS/campaigns/cpas-hotswap-manifest.json" --hot-swap-creative --json 2>&1)"
+hotswap_out="$(cd "$SDKWS" && SDK_LOG="$SDK_LOG" DOTADS_META_PYTHON="$MOCK_BIN/fake-sdk-python" "$CMD" deploy "$SDKWS/campaigns/cpas-hotswap-manifest.json" --hot-swap-creative --apply 2>&1)"
+if printf '%s' "$hotswap_plan" | jq -e '.steps[0].action == "SKIP" and .steps[1].action == "CREATE" and .steps[2].action == "SKIP" and .steps[3].action == "HOT_SWAP_CREATIVE"' >/dev/null \
+  && [ -s "$SDK_LOG" ] \
+  && jq -s -e 'length == 2 and .[0].req.params.name == "Creative_Hero_V2_HotSwap" and .[1].req.ad_id == "ad_4001" and .[1].req.creative_id == "adset_sdk_9001"' "$SDK_LOG" >/dev/null \
+  && jq -e '.ads.ad_hero_v1.creative_id == "adset_sdk_9001" and .creatives.cr_hero_v2_hotswap.id == "adset_sdk_9001"' "$SDKWS/.meta-state.json" >/dev/null; then
+  ok "deploy --hot-swap-creative creates the replacement creative and updates Ad.creative_id in-place without recreating Campaign or Ad Set"
+else
+  bad "deploy --hot-swap-creative failed: plan=$hotswap_plan; out=$hotswap_out; sdk=$(cat "$SDK_LOG" 2>/dev/null)"
+fi
+rm -rf "$SDKWS"; META_LOG="$META_LOG_SHARED"; export META_LOG
+
+# 5e. Drift detection warns when a deployed entity's spec changes under the same key
+jq '.creatives[0].title = "Edited Headline Without Bumping Key"' "$WS/campaigns/active-manifest.json" > "$WS/campaigns/drifted-manifest.json"
+drift_out="$("$CMD" deploy "$WS/campaigns/drifted-manifest.json" 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$drift_out" | grep -q 'DRIFT: local manifest'; then
+  ok "deploy warns on spec drift when manifest changes for an already-created entity key"
+else
+  bad "deploy did not warn on spec drift: $drift_out"
+fi
+
+# 5f. Adding a second creative referencing the same image SHA-256 reuses --image-hash from media_cache
+jq '.creatives += [{"key":"cr_hero_v2","name":"Creative_Hero_V2","image":"media/hero.jpg","title":"Second Headline","body":"Second body","link_url":"https://example.com/products/flagship","call_to_action":"SHOP_NOW"}]' \
+  "$WS/campaigns/active-manifest.json" > "$WS/campaigns/second-creative.json"
+"$CMD" deploy "$WS/campaigns/second-creative.json" --apply >/dev/null 2>&1
+last_call="$(tail -n 1 "$META_LOG")"
+if [ "$(wc -l < "$META_LOG" | tr -d ' ')" -eq 5 ] && printf '%s' "$last_call" | grep -q -- '--image-hash hash_hero_abc123'; then
+  ok "second creative with identical media SHA-256 reuses cached --image-hash instead of re-uploading"
+else
+  bad "second creative did not reuse --image-hash: $last_call"
+fi
+
+# 6. status, doctor & run subcommands
+status_out="$("$CMD" status --brand "$WS/brand.json" --json 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$status_out" | jq -e '.exists == true and .state.campaigns.camp_sales_cbo.id == "camp_1001" and .state.creatives.cr_hero_v2.id == "cr_2002"' >/dev/null; then
+  ok "status reports deployed entity IDs and media cache from .meta-state.json"
+else
+  bad "status failed: $status_out"
+fi
+
+doc_out="$("$CMD" doctor --brand "$WS/brand.json" 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$doc_out" | grep -q 'Authenticated via ACCESS_TOKEN' \
+  && ! printf '%s' "$doc_out" | grep -q 'MOCK_SYSTEM_USER_TOKEN_SECRET_999'; then
+  ok "doctor verifies meta CLI, secrets-env token (redacted), and auth status"
+else
+  bad "doctor failed: $doc_out"
+fi
+
+run_out="$("$CMD" run --brand "$WS/brand.json" -- --output json --no-input ads --ad-account-id act_1234567890 campaign list 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$run_out" | grep -q '"camp_1001"'; then
+  ok "run bridges secrets-env and brand.json to raw meta CLI commands"
+else
+  bad "run failed: $run_out"
+fi
+
+# 6b. Multi-source Meta Ads Memory (learn unit-economics, learn add, learn list) & Conversion Analyzer (analyze --record-memory)
+ue_out="$("$CMD" learn unit-economics --brand "$WS/brand.json" --aov 100 --cogs 30 --shipping-fee 5 --cod-rts-rate 0.10 --rts-penalty 10 --target-margin 0.20 --json 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$ue_out" | jq -e '.ok == true and .unit_economics.max_cpr_breakeven == 57.5 and .unit_economics.target_cpr == 39.5 and .unit_economics.recommended_cost_cap == 33.58' >/dev/null \
+  && [ -f "$WS/memory/ads-memory.json" ] \
+  && [ -f "$WS/memory/MEMORY.md" ]; then
+  ok "learn unit-economics computes COD RTS contribution margin, max/target CPR, Break-Even/Target ROAS, and Cost Cap"
+else
+  bad "learn unit-economics failed: $ue_out"
+fi
+
+learn_add_out="$("$CMD" learn add --brand "$WS/brand.json" --source outsource --category bidding --verdict rule --title "Cost Cap Payday Rule" --summary "Hold 0.85x Target CPR during payday spikes" --action "Use COST_CAP on scaling ad set" --json 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$learn_add_out" | jq -e '.ok == true and .totalEntries == 1' >/dev/null; then
+  ok "learn add records external/outsource intelligence to memory/ads-memory.json and MEMORY.md"
+else
+  bad "learn add failed: $learn_add_out"
+fi
+
+cat > "$WS/insights-sample.json" <<'EOF'
+[
+  {
+    "account_id": "act_1234567890",
+    "account_currency": "USD",
+    "ad_id": "ad_1",
+    "ad_name": "Ad_UGC_Winner_V1",
+    "spend": "100",
+    "impressions": "10000",
+    "outbound_clicks": "220",
+    "video_3s_views": "3600",
+    "thruplays": "1100",
+    "purchases": "4",
+    "revenue": "400"
+  },
+  {
+    "account_id": "act_1234567890",
+    "account_currency": "USD",
+    "ad_id": "ad_2",
+    "ad_name": "Ad_WeakHook_V1",
+    "spend": "80",
+    "impressions": "10000",
+    "outbound_clicks": "60",
+    "video_3s_views": "1500",
+    "thruplays": "400",
+    "purchases": "0",
+    "revenue": "0"
+  },
+  {
+    "account_id": "act_1234567890",
+    "account_currency": "USD",
+    "ad_id": "ad_3",
+    "ad_name": "Ad_FunnelDrop_V1",
+    "spend": "90",
+    "impressions": "8000",
+    "outbound_clicks": "180",
+    "video_3s_views": "2800",
+    "thruplays": "800",
+    "purchases": "1",
+    "revenue": "100"
+  }
+]
+EOF
+
+an_out="$("$CMD" analyze "$WS/insights-sample.json" --brand "$WS/brand.json" --purchase-basis placed --record-memory --json 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$an_out" | jq -e '.ok == true and .recordedToMemory == 3 and .recommendationsRequireApproval == true and (.diagnosticBasis | contains("heuristics")) and (.results | all(.recommended_command == null)) and .results[0].classification == "ABOVE_TARGET_CANDIDATE" and .results[0].cpc == 0.45 and .results[1].classification == "FIX_HOOK_FIRST_3S_CANDIDATE" and .results[2].classification == "FIX_LANDING_CVR_OR_SIGNAL_CANDIDATE" and .results[2].cpc == 0.5' >/dev/null; then
+  ok "analyze retains useful observational diagnostics and records insights without mutation commands"
+else
+  bad "analyze failed or misclassified rows: $an_out"
+fi
+
+list_out="$("$CMD" learn list --brand "$WS/brand.json" --verdict insight --json 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$list_out" | jq -e '.entries | length == 3 and all(.source == "data" and .replication_status == "NOT_ESTABLISHED")' >/dev/null; then
+  ok "learn list filters scoped observations without promoting winner/loser proof"
+else
+  bad "learn list failed: $list_out"
+fi
+
+# 6c. Mocked insights pull and explicitly estimated COD delivery, without mutation plans.
+cat > "$TMP/provider-python" <<'PYMOCK'
+#!/usr/bin/env python3
+import json,sys
+request=json.load(sys.stdin)
+if '--plan' in sys.argv:
+    print(json.dumps({'request':request,'scope':{'level':'ad'}}));sys.exit(0)
+assert request['operation']=='insights' and request['levels']==['ad']
+rows=[{'account_id':'act_1234567890','account_currency':'USD','ad_id':'ad_live_1','ad_name':'Ad_Live_Pulled','spend':'100','impressions':'12000','frequency':'1.4','outbound_clicks':'200','actions':[{'action_type':'purchase','value':'5'}],'action_values':[{'action_type':'purchase','value':'500'}]},
+{'account_id':'act_1234567890','account_currency':'USD','ad_id':'ad_early_1','ad_name':'Ad_Early_Learning','spend':'20','impressions':'2000','frequency':'1.1','outbound_clicks':'25'},
+{'account_id':'act_1234567890','account_currency':'USD','ad_id':'ad_fatigue_1','ad_name':'Ad_Fatigued_V1','spend':'100','impressions':'15000','frequency':'2.9','outbound_clicks':'150','actions':[{'action_type':'purchase','value':'1'}],'action_values':[{'action_type':'purchase','value':'100'}]}]
+print(json.dumps({'account':{'id':request['account_id']},'insights':[{'query':{'level':'ad'},'coverage':{'status':'complete','pagination_exhausted':True},'rows':rows}]}))
+PYMOCK
+chmod +x "$TMP/provider-python"
+pull_out="$(DOTADS_META_PYTHON="$TMP/provider-python" "$CMD" analyze --pull --delivery-rate 0.8 --brand "$WS/brand.json" --json 2>&1)"
+if [ "$?" -eq 0 ] \
+  && printf '%s' "$pull_out" | jq -e '.ok == true and .results[0].meta_roas == 5 and .results[0].roas == 4 and .results[0].classification == "ABOVE_TARGET_CANDIDATE" and (.results | all(.recommended_command == null)) and .results[1].classification == "INSUFFICIENT_DATA" and .results[1].purchases == null and .results[2].classification == "CREATIVE_FATIGUE_CANDIDATE"' >/dev/null; then
+  ok "mocked pull preserves absent conversion counts, labels COD estimates, and emits diagnostic candidates only"
+else
+  bad "analyze --pull / delivery-rate / MONITOR_EARLY / CREATIVE_FATIGUE failed: $pull_out"
+fi
+
+# Analysis must preserve unknowns and record observations, not causal verdicts.
+if python3 - "$CMD" "$TMP" <<'PYANALYSIS'
+import copy, json, pathlib, subprocess, sys
+cmd, tmp = sys.argv[1:]
+ws = pathlib.Path(tmp) / 'analysis-contract'; ws.mkdir()
+brand = ws / 'brand.json'; brand.write_text(json.dumps({'brand':'Analysis fixture','ad_account_id':'act_1234567890','currency':'USD'}))
+insights = ws / 'insights.json'
+def call(*args):
+    p = subprocess.run([cmd,*args,'--brand',str(brand),'--json'],capture_output=True,text=True)
+    assert p.returncode == 0, p.stderr
+    return json.loads(p.stdout)
+def analyze(row, *args):
+    insights.write_text(json.dumps([row])); return call('analyze',str(insights),*args)
+def economics():
+    return call('learn','unit-economics','--aov','100','--cogs','30','--shipping-fee','5','--cod-rts-rate','.1','--rts-penalty','10','--target-margin','.2')
+base = {'account_id':'act_1234567890','account_currency':'USD','ad_id':'ad_observation','date_start':'2026-10-01','date_stop':'2026-10-07','spend':100,'impressions':10000,'purchases':10,'revenue':1000,'outbound_clicks':200,'purchase_basis':'placed'}
+failures = []
+def check(name, fn):
+    try: fn(); print('  PASS',name)
+    except Exception as e: failures.append(name); print('  FAIL',name,repr(e))
+def missing():
+    r=analyze({'ad_id':'empty'})['results'][0]
+    assert r['spend'] is None and r['purchases'] is None and r['roas'] is None,r
+    assert r['classification']=='INSUFFICIENT_DATA' and r['recommended_command'] is None,r
+check('missing metrics stay unavailable, without an invented diagnosis',missing)
+def unknown_costs():
+    r=analyze(base)['results'][0]
+    assert r['estimated_net_profit'] is None and r['estimated_contribution_after_ads'] is None,r
+    assert r['revenue_after_ad_spend']==900 and not r['comparison_qualified'],r
+check('unconfigured costs never become profit or approved default benchmarks',unknown_costs)
+economics()
+def invalid_metrics():
+    for field in ['spend','purchases','revenue','impressions','outbound_clicks','hook_rate']:
+        for value in [None,'',True,[],{},'Infinity','NaN',-1]:
+            row=dict(base,**{field:value}); r=analyze(row)['results'][0]
+            key={'outbound_clicks':'ctr'}.get(field,field)
+            assert r[key] is None,(field,value,r)
+            assert r['recommended_command'] is None,(field,value,r)
+    r=analyze(dict(base,spend='bad'))['results'][0]
+    assert r['spend'] is None and r['roas'] is None and r['impressions']==10000,r
+check('invalid numeric shapes are not coerced to zero; valid partial metrics survive',invalid_metrics)
+def zeroes():
+    r=analyze(dict(base,purchases=0,revenue=0,video_3s_views=0,thruplays=0))['results'][0]
+    assert r['purchases']==0 and r['revenue']==0 and r['roas']==0 and r['cpr'] is None,r
+    assert r['hook_rate']==0 and r['hold_rate'] is None,r
+    r=analyze(dict(base,spend=0,outbound_clicks=0))['results'][0]
+    assert r['spend']==0 and r['roas'] is None and r['ctr']==0 and r['cpc'] is None,r
+check('legitimate zero is retained and undefined ratios remain unavailable',zeroes)
+def coherent_cod():
+    r=analyze(base,'--delivery-rate','.9')['results'][0]
+    assert r['purchases']==9 and r['revenue']==900,r
+    assert r['estimated_contribution_after_ads']==475 and r['estimated_net_profit'] is None,r
+    assert r['economic_basis']=='expected_per_placed_order' and r['comparison_qualified'],r
+    assert r['comparison_cpr']==10 and r['comparison_roas']==10,r
+    assert r['comparison_benchmarks']['target_cpr']==39.5 and r['comparison_benchmarks']['target_roas']==2.53,r
+    assert r['comparison_benchmarks']['expected_delivered_target_roas']==2.28,r
+check('ten placed COD orders with .9 delivery estimate contribute 475 after ads',coherent_cod)
+def missing_basis():
+    row=dict(base); row.pop('purchase_basis'); r=analyze(row)['results'][0]
+    assert not r['comparison_qualified'] and r['estimated_contribution_after_ads'] is None,r
+    r=analyze(row,'--purchase-basis','placed')['results'][0]
+    assert r['comparison_qualified'] and r['estimated_contribution_after_ads']==475,r
+check('unknown order basis is visible; explicit basis enables coherent estimates',missing_basis)
+def backend():
+    r=analyze(dict(base,real_purchases=9))['results'][0]
+    assert r['purchases']==9 and r['revenue'] is None and not r['comparison_qualified'],r
+    r=analyze(dict(base,real_purchases=9,backend_revenue=900))['results'][0]
+    assert not r['comparison_qualified'] and r['estimated_contribution_after_ads'] is None,r
+    r=analyze(dict(base,real_purchases=9,real_revenue=900,purchase_basis='delivered'))['results'][0]
+    assert r['roas']==9 and r['cpr']==11.11 and r['estimated_contribution_after_ads'] is None,r
+check('partial, mixed and delivered backend inputs do not invent placed counts or RTS costs',backend)
+def observations():
+    r=analyze(dict(base,spend=10,purchases=1,revenue=100),'--record-memory')
+    assert r['results'][0]['classification']=='ABOVE_TARGET_CANDIDATE',r
+    assert r['results'][0]['recommended_command'] is None,r
+    assert r['recordedToMemory']==1,r
+    repeat=analyze(dict(base,spend=10,purchases=1,revenue=100),'--record-memory')
+    assert repeat['recordedToMemory']==0,repeat
+    repeat=analyze(dict(base,spend=10,purchases=1,revenue=100,ad_name='Renamed ad'),'--purchase-basis','placed','--record-memory')
+    assert repeat['recordedToMemory']==0,repeat
+    entries=call('learn','list')['entries']; assert len(entries)==1 and entries[0]['verdict']=='insight',entries
+    assert entries[0]['observation_id'] and entries[0]['scope']['ad_account_id']=='act_1234567890',entries
+    md=(ws/'memory/MEMORY.md').read_text(); assert 'Proven Winners' not in md and 'Confirmed Losers' not in md,md
+check('one purchase remains a candidate; reanalysis records one scoped insight',observations)
+def no_click_substitution():
+    row=dict(base,clicks=500,cpc=.2); row.pop('outbound_clicks'); r=analyze(row)['results'][0]
+    assert r['ctr'] is None and r['cpc'] is None,r
+    r=analyze(dict(base,cpc=.2))['results'][0]; assert r['cpc']==.5,r
+check('outbound ratios never substitute all clicks or all-click CPC',no_click_substitution)
+def action_values():
+    row=dict(base); row.pop('purchases'); row['actions']=[{'action_type':'purchase','value':0}]
+    r=analyze(dict(row,revenue=0))['results'][0]; assert r['purchases']==0,r
+    row['actions']=[{'action_type':'purchase','value':10},{'action_type':'omni_purchase','value':11}]
+    r=analyze(row)['results'][0]; assert r['purchases'] is None and not r['comparison_qualified'],r
+check('explicit action zero survives; conflicting purchase aliases are not silently selected or summed',action_values)
+def economics_unknowns():
+    e=call('learn','unit-economics','--aov','100','--cogs','30')['unit_economics']
+    assert e['shipping_fee'] is None and e['target_margin'] is None and e['max_cpr_breakeven'] is None,e
+check('omitted economic inputs remain unknown rather than silently approved defaults',economics_unknowns)
+def provenance_and_legacy():
+    economics()
+    memfile=ws/'memory/ads-memory.json'; mem=json.loads(memfile.read_text()); mem['unit_economics'].update(target_cpr=999,max_cpr_breakeven=999,target_roas=.01); memfile.write_text(json.dumps(mem))
+    o=analyze(base); assert o['benchmarks']['target_cpr']==39.5 and o['benchmarks']['max_cpr']==57.5,o
+    r=analyze(dict(base,account_id='act_999'))['results'][0]
+    assert not r['comparison_qualified'] and r['estimated_contribution_after_ads'] is None,r
+    r=analyze(dict(base,account_currency='IDR'))['results'][0]
+    assert not r['comparison_qualified'],r
+    memfile=ws/'memory/ads-memory.json'; mem=json.loads(memfile.read_text()); mem['unit_economics'].pop('qualification'); memfile.write_text(json.dumps(mem))
+    r=analyze(base)['results'][0]; assert not r['comparison_qualified'],r
+    call('learn','add','--source','reference','--category','offer','--verdict','winner','--title','Existing user claim','--summary','Needs verification')
+    claims=call('learn','list','--verdict','winner')['entries']
+    assert len(claims)==1 and claims[0]['title']=='Existing user claim',claims
+    assert 'User-Recorded Winner Claims' in (ws/'memory/MEMORY.md').read_text()
+check('incompatible account/currency and legacy economics stay unqualified; manual records survive',provenance_and_legacy)
+def infeasible_target():
+    e=call('learn','unit-economics','--aov','100','--cogs','30','--shipping-fee','5','--cod-rts-rate','.1','--rts-penalty','10','--target-margin','.9')['unit_economics']
+    assert not e['target_feasible'] and e['target_cpr'] is None and e['target_roas'] is None,e
+check('an unattainable target margin never becomes an invented positive CPR budget',infeasible_target)
+def economic_scope():
+    original=json.loads(brand.read_text()); economics()
+    memfile=ws/'memory/ads-memory.json'; saved=json.loads(memfile.read_text())
+    for changes in [{'currency':'IDR'},{'ad_account_id':'act_999'},{'currency':'IDR','ad_account_id':'act_999'}]:
+        current=dict(original,**changes); brand.write_text(json.dumps(current))
+        row=dict(base,account_id=current['ad_account_id'],account_currency=current['currency'])
+        out=analyze(row); r=out['results'][0]
+        assert not r['comparison_qualified'] and r['estimated_contribution_after_ads'] is None,(changes,r)
+        assert r['classification']=='INSUFFICIENT_DATA' and any('scope' in issue.lower() for issue in r['context_issues']),r
+        assert out['benchmarks']['max_cpr'] is None,out
+        listed=subprocess.run([cmd,'learn','list','--brand',str(brand)],capture_output=True,text=True)
+        assert listed.returncode==0 and 'saved account=act_1234567890, currency=USD' in listed.stdout and 'MISMATCH' in listed.stdout and 'RECONFIGURE' in listed.stdout,listed.stdout
+        assert json.loads(memfile.read_text())==saved,'analysis rewrote historical assumptions'
+    brand.write_text(json.dumps(original)); economics()
+    row=dict(base,account_id=original['ad_account_id'],account_currency=original['currency'])
+    r=analyze(row)['results'][0]
+    assert r['comparison_qualified'] and r['estimated_contribution_after_ads']==475,r
+    saved=json.loads(memfile.read_text()); assert saved['unit_economics']['scope']=={'ad_account_id':original['ad_account_id'],'currency':original['currency']},saved
+    assert 'account `act_1234567890`, currency `USD`' in (ws/'memory/MEMORY.md').read_text()
+    assert call('learn','list')['unit_economics_scope_status']=='MATCHES_CURRENT_BRAND'
+    saved['unit_economics'].pop('scope'); memfile.write_text(json.dumps(saved))
+    r=analyze(row)['results'][0]
+    assert not r['comparison_qualified'] and r['estimated_contribution_after_ads'] is None,r
+    listed=subprocess.run([cmd,'learn','list','--brand',str(brand)],capture_output=True,text=True)
+    assert listed.returncode==0 and 'UNSCOPED' in listed.stdout and 'RECONFIGURE' in listed.stdout,listed.stdout
+    economics(); missing=dict(row); missing.pop('account_currency')
+    assert not analyze(missing)['results'][0]['comparison_qualified']
+check('economic assumptions require matching persisted, selected-brand and row account/currency scopes',economic_scope)
+def financial_precision():
+    economics()
+    r=analyze(dict(base,purchases=1000,revenue=100000,spend=39504))['results'][0]
+    assert r['classification']=='ABOVE_BREAKEVEN_CANDIDATE' and r['comparison_cpr']>r['comparison_benchmarks']['target_cpr'],r
+    e=call('learn','unit-economics','--aov','1','--cogs','.999','--shipping-fee','0','--cod-rts-rate','0','--rts-penalty','0','--target-margin','0')['unit_economics']
+    assert e['target_feasible'] and e['max_cpr_breakeven']>0 and e['target_cpr']>0 and e['target_roas'] is not None,e
+check('financial gates use unrounded ratios and retain positive sub-cent threshold precision',financial_precision)
+assert not failures, failures
+PYANALYSIS
+then ok "analysis numeric, economic-basis, and observation-memory regressions"; else bad "analysis qualification regression"; fi
+
+# A corrupt state file must never be silently reset into a fresh deployment.
+cp "$WS/.meta-state.json" "$TMP/good-state.json"
+for invalid_state in '{"campaigns":' 'null' '{"version":2}' '{"version":1,"campaigns":[]}' '{"version":1,"media_cache":{},"campaigns":{},"creatives":{},"adsets":{},"ads":{"ad":{"name":"missing ID"}}}'; do
+  printf '%s\n' "$invalid_state" > "$WS/.meta-state.json"
+  calls_before="$(wc -l < "$META_LOG")"
+  invalid_out="$("$CMD" deploy "$WS/campaigns/active-manifest.json" --apply 2>&1)"
+  invalid_rc=$?
+  if [ "$invalid_rc" -ne 0 ] \
+    && [ "$(wc -l < "$META_LOG")" = "$calls_before" ] \
+    && [ "$(cat "$WS/.meta-state.json")" = "$invalid_state" ]; then
+    ok "invalid state blocks deployment without API calls or data loss: $invalid_state"
+  else
+    bad "invalid state allowed a deployment or changed persisted data: $invalid_state"
+  fi
+  "$CMD" status --brand "$WS/brand.json" --json >/dev/null 2>&1 \
+    && bad "status accepted invalid state: $invalid_state" \
+    || ok "status rejects invalid persisted state"
+done
+cp "$TMP/good-state.json" "$WS/.meta-state.json"
+
+# An explicit brand must win over unrelated account defaults in the parent shell.
+brand_account="$(jq -r '.ad_account_id' "$WS/brand.json")"
+brand_business="$(jq -r '.business_id' "$WS/brand.json")"
+brand_out="$(AD_ACCOUNT_ID=act_999999 BUSINESS_ID=999999 EXPECTED_AD_ACCOUNT_ID="$brand_account" EXPECTED_BUSINESS_ID="$brand_business" \
+  "$CMD" run --brand "$WS/brand.json" -- --output json --no-input ads campaign list 2>&1)"
+if [ "$?" -eq 0 ] && printf '%s' "$brand_out" | grep -q '"camp_1001"'; then
+  ok "explicit brand overrides inherited ad account and business defaults"
+else
+  bad "parent account defaults overrode explicit brand: $brand_out"
+fi
+
+# No business in the selected brand must not pick a different shell default.
+jq 'del(.business_id)' "$WS/brand.json" > "$WS/brand-no-business.json"
+BUSINESS_ID=999999 EXPECTED_BUSINESS_ID= "$CMD" run --brand "$WS/brand-no-business.json" -- --output json --no-input ads campaign list >/dev/null 2>&1 \
+  && ok "brand without business clears inherited business defaults" \
+  || bad "brand without business inherited an unrelated business"
+
+jq '.creatives += [.creatives[0] | .key = "cr_no_business"]' "$WS/campaigns/active-manifest.json" > "$WS/campaigns/no-business.json"
+BUSINESS_ID=999999 EXPECTED_BUSINESS_ID= "$CMD" deploy "$WS/campaigns/no-business.json" --brand "$WS/brand-no-business.json" --apply >/dev/null 2>&1 \
+  && ok "deployment without a business clears inherited business defaults" \
+  || bad "deployment without a business inherited an unrelated business"
+cp "$WS/.meta-state.json" "$TMP/good-state.json"
+
+# Simulate interruption during state writing after a remote creation succeeded.
+cat > "$TMP/fail-state-write.cjs" <<'EOF'
+const fs = require('node:fs');
+const write = fs.writeFileSync;
+fs.writeFileSync = function(file, data, options) {
+  if (String(file).includes('.meta-state.json')) {
+    write(file, '{"interrupted":', options);
+    throw new Error('Simulated state write failure');
+  }
+  return write.apply(this, arguments);
+};
+EOF
+jq '.creatives += [.creatives[0] | .key = "cr_write_failure"]' "$WS/campaigns/active-manifest.json" > "$WS/campaigns/write-failure.json"
+failure_out="$(NODE_OPTIONS="--require=$TMP/fail-state-write.cjs" "$CMD" deploy "$WS/campaigns/write-failure.json" --apply 2>&1)"
+if [ "$?" -ne 0 ] \
+  && printf '%s' "$failure_out" | grep -q 'Simulated state write failure' \
+  && cmp -s "$TMP/good-state.json" "$WS/.meta-state.json" \
+  && [ -d "$WS/.dotads-meta.lock" ] \
+  && [ -z "$(find "$WS" -name '.meta-state.json.*.tmp' -print)" ]; then
+  ok "interrupted state write preserves previous IDs and cleans its temporary file"
+else
+  bad "interrupted state write lost previous deployment state or temporary-file cleanup: $failure_out"
+fi
+
+# Account/parent identities, default drift, duplicate keys and concurrent writers.
+if python3 - "$CMD" <<'PYTEST'
+from pathlib import Path
+import json, os, subprocess, sys, tempfile, time
+cmd = sys.argv[1]
+with tempfile.TemporaryDirectory(prefix='dotads-integrity-') as tmp:
+    root = Path(tmp); ws = root/'ws'
+    subprocess.run([cmd, 'init', str(ws)], check=True, capture_output=True)
+    (ws/'media/hero.jpg').write_bytes(b'synthetic image')
+    mock = root/'meta'
+    mock.write_text('''#!/usr/bin/env python3
+import json, os, time
+from pathlib import Path
+r=Path(os.environ['FIXTURE_ROOT'])
+with (r/'calls').open('a') as f: f.write('create\\n')
+(r/'started').touch()
+time.sleep(float(os.environ.get('FIXTURE_DELAY','0')))
+print(json.dumps({'id':str(os.getpid())}))
+'''); mock.chmod(0o755)
+    secret = root/'secrets-env'
+    secret.write_text('#!/bin/sh\nprintf "test-synthetic-fixture-value\\n"\n'); secret.chmod(0o755)
+    env = dict(os.environ, META_ADS_BIN=str(mock), SECRETS_ENV_BIN=str(secret), FIXTURE_ROOT=str(root))
+    manifest = ws/'campaigns/sample-campaign.json'; brandpath = ws/'brand.json'; statepath = ws/'.meta-state.json'
+    original = json.loads(manifest.read_text()); brand = json.loads(brandpath.read_text())
+    def run(apply=True):
+        return subprocess.run([cmd,'deploy',str(manifest),'--json',*(['--apply'] if apply else [])],env=env,capture_output=True,text=True)
+    def save(file, value): file.write_text(json.dumps(value))
+    def rejected(label):
+        before = (root/'calls').read_bytes() if (root/'calls').exists() else b''
+        r = run(); assert r.returncode != 0, (label,r.stdout)
+        after = (root/'calls').read_bytes() if (root/'calls').exists() else b''
+        assert before == after, label+' made remote calls'
+        print('  PASS '+label)
+    for value in ['', '  ', 23, None]:
+        data = json.loads(json.dumps(original)); data['ads'][0]['key'] = value
+        # null means fallback-to-name; explicit invalid values must still fail.
+        if value is None: data['ads'][0]['name'] = None
+        save(manifest,data); rejected('invalid effective ad key '+repr(value))
+    data=json.loads(json.dumps(original)); data['ads'].append(dict(data['ads'][0],name='second ad'))
+    save(manifest,data); rejected('duplicate ad identity')
+    # Prototype-named keys are valid strings and cannot masquerade as saved IDs.
+    data=json.loads(json.dumps(original)); data['adsets'][0]['key']='toString'; data['ads'][0]['adset']='toString'
+    save(manifest,data)
+    r=run(False); assert r.returncode==0 and all(step['action']=='CREATE' for step in json.loads(r.stdout)['steps']),r.stderr
+    print('  PASS prototype-named key does not inherit a saved record')
+    save(manifest, original)
+    args=[cmd,'deploy',str(manifest),'--apply','--json']
+    first=subprocess.Popen(args,env=dict(env,FIXTURE_DELAY='0.25'),stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    deadline=time.monotonic()+5
+    while not (root/'started').exists():
+        assert time.monotonic()<deadline,'first apply did not start'; time.sleep(.01)
+    second=run(); assert second.returncode != 0 and 'lock exists' in second.stderr,second.stderr
+    out,err=first.communicate(timeout=10); assert first.returncode==0,err
+    assert len((root/'calls').read_text().splitlines())==4,'concurrent duplicate creation'
+    assert not (ws/'.dotads-meta.lock').exists()
+    assert run().returncode==0 and len((root/'calls').read_text().splitlines())==4
+    print('  PASS concurrent apply excluded; resumed apply reuses all IDs')
+    state=json.loads(statepath.read_text()); assert state['ad_account_id']==brand['ad_account_id']
+    save(brandpath,dict(brand,ad_account_id='act_999999999')); rejected('account change')
+    save(brandpath,brand)
+    data=json.loads(json.dumps(original)); data['campaign']['key']='new-campaign'
+    save(manifest,data); rejected('campaign parent change')
+    save(manifest,original)
+    altered=json.loads(json.dumps(state)); del altered['ads'][original['ads'][0]['key']]['creative_id']
+    save(statepath,altered); rejected('missing saved parent')
+    altered=json.loads(json.dumps(state)); del altered['ad_account_id']
+    save(statepath,altered); rejected('unbound legacy state')
+    assert json.loads(statepath.read_text())==altered
+    save(statepath,state)
+    save(brandpath,dict(brand,page_id='999999',pixel_id='888888',conversion_domain='new.example.invalid'))
+    r=run(False); assert r.returncode==0,r.stderr
+    steps=json.loads(r.stdout)['steps']; assert all(s['drift'] for s in steps if s['kind']!='campaign'),steps
+    print('  PASS effective brand defaults participate in drift')
+    save(brandpath,brand)
+    # DCO media content is part of creative identity even with stable paths.
+    data=json.loads(json.dumps(original)); cr=data['creatives'][0]
+    cr['key']='dco'; cr['images']=[cr.pop('image')]
+    data['adsets'][0]['key']='dynamic'; data['adsets'][0]['dynamic_creative']=True
+    data['ads'][0].update(key='dynamic-ad',adset='dynamic',creative='dco')
+    save(manifest,data); r=run(); assert r.returncode==0,r.stderr
+    (ws/'media/hero.jpg').write_bytes(b'changed DCO image')
+    r=run(False); assert r.returncode==0,r.stderr
+    assert next(step for step in json.loads(r.stdout)['steps'] if step['kind']=='creative')['drift']
+    print('  PASS DCO content changes cause creative drift')
+    lock=ws/'.dotads-meta.lock'; lock.mkdir(); (lock/'owner.json').write_text('{"pid":0}')
+    rejected('stale lock requires explicit reconciliation')
+PYTEST
+then ok "deployment identity and single-writer regressions"; else bad "deployment identity or lock regression"; fi
+
+# Public baseline must work without a brand, credentials, upstream CLI, or caller-cwd assumptions.
+if python3 - "$CMD" "$TMP" <<'PYBASELINE'
+import copy, hashlib, json, os, pathlib, shutil, subprocess, sys
+cmd = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(sys.argv[2]) / 'baseline-public'
+root.mkdir()
+spy = root / 'forbidden-upstream'
+spy.write_text('#!/bin/sh\nprintf called >> "$BASELINE_SPY_LOG"\nexit 91\n')
+spy.chmod(0o755)
+log = root / 'calls'
+env = dict(os.environ, META_ADS_BIN=str(spy), SECRETS_ENV_BIN=str(spy), BASELINE_SPY_LOG=str(log))
+env.pop('ACCESS_TOKEN', None)
+env.pop('META_ACCESS_TOKEN', None)
+env.pop('AD_ACCOUNT_ID', None)
+link = root / 'dotads-meta'
+link.symlink_to(cmd)
+def run(*args, command=link):
+    return subprocess.run([str(command), 'baseline', *args], cwd=root, env=env, capture_output=True, text=True)
+def query(*args):
+    r = run('--market', 'ID', *args, '--json')
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+before = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir() if p.is_file()}
+data = query()
+assert data['market'] == 'ID' and data['documentation_language'] == 'en' and data['market_language'] == 'id-ID'
+assert len(data['province_participation']['rows']) == 38
+assert len({r['bps_code'] for r in data['province_participation']['rows']}) == 38
+assert len(data['city_participation']['rows']) == 7 and len(data['regional_transactions']) == 2
+assert data['province_participation']['national_pct'] == 26.73 and data['city_participation']['national_pct'] == 19.18
+assert data['sources']['bps']['measurement_period'] == '2025' and data['sources']['bps']['published_at'] == '2026-08-31'
+assert data['sources']['bps']['lineage_id'] == data['sources']['next']['lineage_id']
+assert data['province_participation']['population'] != data['city_participation']['population']
+for args in [(), ('--json',), ('--market','MY'), ('--market','GLOBAL'), ('--market','ID,MY'), ('--market','ID','--market','MY'), ('--market','ID','--brand','unused')]:
+    r = run(*args)
+    assert r.returncode != 0 and not r.stdout, (args,r.stdout,r.stderr)
+assert json.loads(run('--market','id','--json').stdout)['market'] == 'ID'
+province = query('--province','  jawa   barat  ')
+assert [r['bps_code'] for r in province['province_participation']['rows']] == ['32']
+assert province['province_participation']['rows'][0]['purchasing_pct'] == 33.08 and not province['regional_transactions']
+city = query('--city','Kota Depok')
+assert city['selection']['city_evidence'] == 'direct_observation' and city['selection']['city_purchasing_pct'] == 36.96
+assert [r['bps_code'] for r in city['province_participation']['rows']] == ['32']
+unknown = query('--province','32','--city','Kota Bandung')
+assert unknown['selection']['city_evidence'] == 'province_context_only' and unknown['selection']['city_purchasing_pct'] is None
+assert unknown['city_participation']['rows'] == [] and unknown['province_participation']['rows'][0]['purchasing_pct'] == 33.08
+for args in [('--city','Kota Bandung'), ('--city','Depok'), ('--province','Banten','--city','Kota Depok'), ('--province','999'), ('--province',)]:
+    r = run('--market','ID',*args,'--json')
+    assert r.returncode != 0 and not r.stdout, (args,r.stdout,r.stderr)
+bi = query('--province','71')['regional_transactions']
+assert [(r['period'],r['value_idr'],r['transactions']) for r in bi] == [('2026-Q1',789600000000,5340000),('2026-Q2',773300000000,5560000)]
+assert run('--market','ID','--province','32').returncode == 0
+assert run('--help').returncode == 0
+after = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in root.iterdir() if p.is_file()}
+assert before == after and not log.exists(), 'baseline wrote files or invoked credentials/upstream'
+# A broken maintained snapshot must fail clearly, rather than silently returning bad evidence.
+fixture = root / 'copy'
+(fixture/'bin').mkdir(parents=True)
+copycmd = fixture/'bin/dotads-meta'
+shutil.copy2(cmd, copycmd)
+shutil.copy2(cmd.parent/'_dotads-workspace.mjs', copycmd.parent/'_dotads-workspace.mjs')
+snapshot = fixture/'skills/meta-ads-cli/references/indonesia-baseline.json'
+snapshot.parent.mkdir(parents=True)
+original = json.loads((cmd.parent.parent/'skills/meta-ads-cli/references/indonesia-baseline.json').read_text())
+for mutation in ['wrong-market','duplicate-province','invalid-percentage','invalid-parent','missing-source']:
+    broken = copy.deepcopy(original)
+    if mutation == 'wrong-market': broken['market'] = 'MY'
+    elif mutation == 'duplicate-province': broken['province_participation']['rows'][1]['bps_code'] = '11'
+    elif mutation == 'invalid-percentage': broken['province_participation']['rows'][0]['purchasing_pct'] = 101
+    elif mutation == 'invalid-parent': broken['city_participation']['rows'][0]['province_bps_code'] = '99'
+    else: del broken['sources']['bps']
+    snapshot.write_text(json.dumps(broken))
+    r = run('--market','ID','--json',command=copycmd)
+    assert r.returncode != 0 and not r.stdout, (mutation,r.stdout,r.stderr)
+print('  PASS explicit market isolation, scoped geography, provenance, zero upstream/writes, symlink execution and broken snapshots')
+PYBASELINE
+then ok "public Indonesia baseline contract"; else bad "public Indonesia baseline regression"; fi
+
+if python3 - "$CMD" "$TMP" <<'PYREPORTING'
+import copy, hashlib, importlib.util, json, os, pathlib, subprocess, sys
+cmd, tmp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]) / 'reporting-cli'
+tmp.mkdir()
+root, home = tmp / 'reports', tmp / 'home'
+home.mkdir()
+env = dict(os.environ, HOME=str(home), DOTADS_WORKSPACE_ROOT=str(root), PYTHONDONTWRITEBYTECODE='1')
+for key in ('ACCESS_TOKEN', 'META_ACCESS_TOKEN', 'DOTADS_META_PYTHON', 'NODE_OPTIONS'):
+    env.pop(key, None)
+secret = tmp / 'secret-service'
+secret.write_text('#!/bin/sh\nprintf called >> "' + str(tmp / 'secret-calls') + '"\nprintf test-synthetic-fixture-token\n')
+secret.chmod(0o755)
+env['SECRETS_ENV_BIN'] = str(secret)
+def call(*args, ok=True):
+    result = subprocess.run([str(cmd), *args], env=env, text=True, capture_output=True, timeout=30)
+    assert (result.returncode == 0) == ok, (args, result.stdout, result.stderr)
+    assert 'test-synthetic-fixture-token' not in result.stdout + result.stderr
+    return json.loads(result.stdout) if ok else result
+assert call('accounts', '--local', '--json')['accounts'] == [] and not root.exists()
+payload = {
+ 'schema_version':1,
+ 'source':{'kind':'OFFLINE_FIXTURE','sdk_version':'24.0.1','api_version':'v24.0','effective_api_version':None,'started_at':'2026-10-01T00:00:00Z','finished_at':'2026-10-01T00:01:00Z'},
+ 'account':{'id':'act_123','account_id':'123','name':'Fixture account','currency':'IDR','timezone_name':'Asia/Jakarta'},
+ 'scope':{'since':'2026-09-01','until':'2026-09-30','levels':['ad'],'breakdowns':[],'attribution':{},'action_report_time':'conversion'},
+ 'resources':{
+   'campaigns':{'status':'complete','pagination_exhausted':True,'rows':[{'id':'1','account_id':'123','name':'Campaign'}],'errors':[]},
+   'adsets':{'status':'complete','pagination_exhausted':True,'rows':[{'id':'2','account_id':'123','campaign_id':'1','name':'Adset'}],'errors':[]},
+   'ads':{'status':'complete','pagination_exhausted':True,'rows':[{'id':'3','account_id':'123','campaign_id':'1','adset_id':'2','name':'Ad'}],'errors':[]},
+   'creatives':{'status':'complete','pagination_exhausted':True,'rows':[],'errors':[]}},
+ 'insights':[{'query':{'account_id':'123','since':'2026-09-01','until':'2026-09-30','level':'ad','fields':['account_id','ad_id','spend','impressions'],'breakdowns':[],'time_increment':'all_days','attribution':{},'action_report_time':'conversion'},'coverage':{'status':'complete','pagination_exhausted':True},'rows':[{'account_id':'123','ad_id':'3','adset_id':'2','campaign_id':'1','spend':'0','impressions':'0'}],'errors':[]}]}
+export = tmp / 'export.json'
+export.write_text(json.dumps(payload))
+scope = ('--account','act_123','--since','2026-09-01','--until','2026-09-30','--levels','ad','--json')
+saved = call('sync',*scope,'--input',str(export))
+assert saved['status'] == 'complete'
+report = call('report','--account','act_123','--json')
+assert pathlib.Path(report['report_path']).is_file()
+assert 'Imported collection' in pathlib.Path(report['report_path']).read_text()
+assert not (tmp / 'secret-calls').exists()
+assert len(call('accounts','--local','--json')['accounts']) == 1
+# Five-window history stays entirely offline for plans and explicit imports.
+anchor = '2026-11-04T00:00:00Z'
+plan = call('history','--account','act_123','--as-of',anchor,'--plan')
+assert plan['timezone'] == 'Asia/Jakarta' and len(plan['periods']) == 4 and not any(p['key'] in ('last_60d','last_90d') for p in plan['periods'])
+assert plan['periods'][1]['since'] == '2026-10-28'
+history_dir = tmp / 'history-inputs'; history_dir.mkdir()
+for period in plan['periods']:
+    item = copy.deepcopy(payload)
+    item['import_context'] = {'kind':'FORGED','authenticated_read_observed':True,'input_sha256':'forged'}
+    item['source']['import_context'] = {'kind':'FORGED_SOURCE','authenticated_read_observed':True}
+    item['scope'].update(since=period['since'],until=period['until'],levels=['account','campaign','adset','ad'])
+    base = item['insights'][0]; item['insights'] = []
+    for depth,level in enumerate(item['scope']['levels']):
+        query = copy.deepcopy(base)
+        query['query'].update(since=period['since'],until=period['until'],level=level)
+        query['rows'] = [dict(account_id='123',spend='0',impressions='0',**dict(zip(['campaign_id','adset_id','ad_id'][:depth],['1','2','3'][:depth])))]
+        item['insights'].append(query)
+    (history_dir / (period['key']+'.json')).write_text(json.dumps(item))
+history_args = ('history','--account','act_123','--as-of',anchor,'--input-dir',str(history_dir),'--json')
+history = call(*history_args)
+assert history['status'] == 'complete' and history['analysis_eligibility'] == 'OBSERVATIONAL_REVIEW_ONLY'
+observations = json.loads(pathlib.Path(history['observations_path']).read_text())
+assert len(observations['periods']) == 4
+assert all(p['source']['import_context']['authenticated_read_observed'] is False for p in observations['periods'])
+for period in observations['periods']:
+    context = period['source']['import_context']
+    assert context['kind'] == 'LOCAL_INPUT' and context['input_sha256'] == hashlib.sha256((history_dir/(period['key']+'.json')).read_bytes()).hexdigest()
+assert observations['periods'][0]['account_metrics']['spend'] == 0
+history_pointer = pathlib.Path(history['report_path']).parents[3] / 'history.json'
+learning = call('learn','list','--account','act_123','--json')
+assert len(learning['entries']) == 4 and learning['entries'][0]['stage'] == 'observation'
+observed = learning['entries'][0]
+record_args = ('learn','record','--account','act_123','--stage','observation','--since',observed['scope']['since'],'--until',observed['scope']['until'],'--title','User observation','--summary','Observed evidence only.','--evidence',json.dumps(observed['evidence']),'--json')
+assert call(*record_args)['added'] is True
+assert call(*record_args)['added'] is False
+call('learn','record','--account','act_123','--stage','experiment','--since',observed['scope']['since'],'--until',observed['scope']['until'],'--title','Invalid','--summary','No parent/protocol','--evidence',json.dumps(observed['evidence']),ok=False)
+transport = tmp / 'private-transport'; transport.mkdir(mode=0o700)
+bundle = transport / 'learning.json'
+portable = call('learn','export','--account','act_123','--output',str(bundle),'--json')
+assert portable['entries'] == 5 and portable['transferred'] is False
+assert call('learn','import','--account','act_123','--input',str(bundle),'--json')['added'] == 0
+# TASK-194: commerce insight in observations/history, offline refresh (dry-run then apply), CLI options.
+assert observations['renderer'] == 'dotads-history/4'
+assert observations['periods'][0]['commerce']['definition_version'] == 'commerce-insight/2'
+assert 'Commerce signals per window' in pathlib.Path(history['report_path']).read_text()
+assert learning['entries'][0]['metrics']['commerce']['cpas']['status'] == 'NOT_REQUESTED'
+refresh_dry = call('learn','refresh','--account','act_123','--json')
+assert refresh_dry['applied'] is False and refresh_dry['would_add'] == 0 and refresh_dry['added'] == 0
+mem_file = history_pointer.parent / 'memory' / 'ads-memory.json'
+mem = json.loads(mem_file.read_text()); before_entries = len(mem['entries'])
+mem['entries'] = [e for e in mem['entries'] if (e.get('history_context') or {}).get('period') != 'last_30d']
+mem_file.write_text(json.dumps(mem))
+assert call('learn','refresh','--account','act_123','--json')['would_add'] == 1
+assert len(json.loads(mem_file.read_text())['entries']) == before_entries - 1, 'dry run writes nothing'
+refresh_apply = call('learn','refresh','--account','act_123','--apply','--json')
+assert refresh_apply['applied'] is True and refresh_apply['added'] == 1 and pathlib.Path(refresh_apply['backup']).is_file()
+assert len(json.loads(mem_file.read_text())['entries']) == before_entries
+assert call('learn','refresh','--account','act_123','--root',str(root),'--json')['would_add'] == 0
+call('learn','refresh','--account','act_999','--json',ok=False)
+call('learn','refresh','--account','act_123','extra',ok=False)
+call('sync',*scope,'--input',str(export),'--metric-profile','cpas_v2',ok=False)
+call('history','--account','act_123','--as-of',anchor,'--input-dir',str(history_dir),'--metric-profile','bogus',ok=False)
+cpas_dir = tmp / 'history-cpas'; cpas_dir.mkdir()
+for period in plan['periods']:
+    item = json.loads((history_dir/(period['key']+'.json')).read_text()) if (history_dir/(period['key']+'.json')).exists() else None
+    if item is None: continue
+    item['scope']['metric_profile'] = 'cpas_v1'
+    (cpas_dir/(period['key']+'.json')).write_text(json.dumps(item))
+mismatch = call('history','--account','act_123','--as-of',anchor,'--input-dir',str(cpas_dir),'--json',ok=False)
+assert 'metric profile does not match' in mismatch.stderr
+legacy_as_cpas = call('history','--account','act_123','--as-of',anchor,'--input-dir',str(history_dir),'--metric-profile','cpas_v1','--json',ok=False)
+assert 'metric profile does not match' in legacy_as_cpas.stderr
+assert call('learn','list','--account','act_123','--json')['evidence_integrity'] == 'VERIFIED_BYTES_NOT_ORIGIN'
+assert not (tmp / 'secret-calls').exists(), 'offline refresh accessed credentials/provider'
+call('learn','export','--account','act_123','--output',str(bundle),ok=False)
+call('learn','import','--account','act_999','--input',str(bundle),ok=False)
+assert not (tmp / 'secret-calls').exists(), 'local learning accessed credentials/provider'
+(history_dir / 'last_7d.json').unlink()
+partial_result = call(*history_args,ok=False)
+assert partial_result.returncode == 2
+partial_history = json.loads(partial_result.stdout)
+assert partial_history['status'] == 'partial'
+assert json.loads(history_pointer.read_text())['last_complete_success']['revision_id'] == history['revision_id']
+assert not (tmp / 'secret-calls').exists(), 'offline history accessed credentials/provider'
+call('history','--account','act_123','--as-of','2026-02-30T00:00:00Z','--plan',ok=False)
+call('history','--account','act_999','--as-of',anchor,'--input-dir',str(history_dir),'--plan',ok=False)
+bad = copy.deepcopy(payload); bad['scope']['attribution']={'action_attribution_windows':['7d_click']}
+export.write_text(json.dumps(bad))
+call('sync',*scope,'--input',str(export),ok=False)
+call('sync','--account','act_123','--since','2026-02-30','--until','2026-09-30',ok=False)
+assert not (tmp / 'secret-calls').exists()
+media = tmp / 'photo.jpg'; media.write_bytes(b'fixture-image')
+asset = call('import-media','--account','act_123',str(media),'--json')
+assert media.exists() and pathlib.Path(asset['destination_path']).read_bytes() == b'fixture-image'
+video = tmp / 'clip.mp4'; video.write_bytes(b'fixture-video')
+moved = call('import-media','--account','act_123',str(video),'--move','--json')
+assert not video.exists() and pathlib.Path(moved['destination_path']).read_bytes() == b'fixture-video'
+project = tmp / 'project'; project.mkdir()
+(project / 'brand.json').write_text('{"ad_account_id":"act_123"}')
+before = (project / 'brand.json').read_bytes()
+assert call('adopt','--account','act_123',str(project),'--json')['status'] == 'planned'
+assert call('adopt','--account','act_123',str(project),'--apply','--json')['status'] == 'complete'
+assert call('adopt','--account','act_123',str(project),'--apply','--json')['status'] == 'no_change'
+assert (project / 'brand.json').read_bytes() == before
+
+# Existing init folders remain authoritative and require explicit selection.
+legacy = root / 'act_456--old-name'
+subprocess.run([str(cmd),'init',str(legacy)],env=env,text=True,capture_output=True,check=True)
+(legacy / '.meta-state.json').write_text(json.dumps({'version':1,'ad_account_id':'act_456',**{key:{} for key in ('media_cache','campaigns','creatives','adsets','ads')}}))
+(legacy / 'NOTES.md').write_text('Preserve these decisions.\n')
+preserved = {name:(legacy/name).read_bytes() for name in ('brand.json','.meta-state.json','NOTES.md')}
+legacy_payload = copy.deepcopy(payload)
+legacy_payload['account'].update(id='act_456',account_id='456',name='New remote name')
+for resource in legacy_payload['resources'].values():
+    for row in resource['rows']: row['account_id']='456'
+for query in legacy_payload['insights']:
+    query['query']['account_id']='456'
+    for row in query['rows']: row['account_id']='456'
+legacy_export=tmp/'legacy-export.json';legacy_export.write_text(json.dumps(legacy_payload))
+legacy_scope=('--account','act_456','--since','2026-09-01','--until','2026-09-30','--levels','ad','--input',str(legacy_export),'--json')
+call('sync',*legacy_scope,ok=False)
+registered=call('sync',*legacy_scope,'--existing-directory',str(legacy))
+assert pathlib.Path(registered['directory']) == legacy
+assert all((legacy/name).read_bytes()==data for name,data in preserved.items())
+assert len([p for p in root.iterdir() if p.name.startswith('act_456--')]) == 1
+assert not (tmp/'secret-calls').exists()
+
+# Use the actual provider's pure planning contract with a substituted execution process.
+export.write_text(json.dumps(payload))
+fake = tmp / 'provider-python'
+fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util,json,pathlib,sys
+spec=importlib.util.spec_from_file_location('provider',sys.argv[1]);provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
+request=provider.validate(json.load(sys.stdin));scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request':request,'scope':scope}));sys.exit(0)
+base=pathlib.Path(__file__).parent
+if (base/'provider-failed').exists(): print('test-synthetic-fixture-token',file=sys.stderr);sys.exit(8)
+value=json.loads((base/'export.json').read_text());value['scope']=scope
+print(json.dumps(value))
+''')
+fake.chmod(0o755)
+env['DOTADS_META_PYTHON']=str(fake)
+live = call('sync',*scope)
+assert live['status'] == 'complete'
+(tmp / 'provider-failed').touch()
+call('sync',*scope,ok=False)
+retained = call('report','--account','act_123','--json')
+assert retained['snapshot_id'] == live['snapshot_id']
+assert 'failed' in pathlib.Path(retained['report_path']).read_text().lower()
+(tmp / 'provider-failed').unlink()
+
+# Live history: inventory once, then Insights-only per window; a rate limit stops later windows.
+hist_root = tmp / 'history-live-reports'
+hist_env = dict(env, DOTADS_WORKSPACE_ROOT=str(hist_root))
+fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util,json,pathlib,sys
+spec=importlib.util.spec_from_file_location('provider',sys.argv[1]);provider=importlib.util.module_from_spec(spec);spec.loader.exec_module(provider)
+request=provider.validate(json.load(sys.stdin));scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request':request,'scope':scope}));sys.exit(0)
+base=pathlib.Path(__file__).parent
+with open(base/'provider-calls','a') as log: log.write(request['operation']+' '+request['since']+'\\n')
+limit=base/'provider-rate-limit'
+if limit.exists() and request['since']==limit.read_text().strip():
+    print(json.dumps({'error':{'code':'API_ERROR','message':'Meta rejected the reporting request.','api_code':17,'rate_limited':True}}));sys.exit(1)
+value=json.loads((base/'export.json').read_text())
+value['scope']=scope
+value['account'].update(name='Fixture account')
+value['insights']=[]
+for depth,level in enumerate(provider.LEVELS):
+    value['insights'].append({'query':{'account_id':'123','since':request['since'],'until':request['until'],'level':level,'fields':['account_id','spend'],'breakdowns':[],'time_increment':'all_days','attribution':{},'action_report_time':'conversion'},
+        'coverage':{'status':'complete','pagination_exhausted':True},'rows':[],'errors':[]})
+if request['operation']=='insights': value['resources']={}
+print(json.dumps(value))
+''')
+calls_log = tmp / 'provider-calls'
+provider_levels = ['account', 'adset', 'ad', 'campaign']
+def hist(ok=True):
+    result = subprocess.run([str(cmd),'history','--account','act_123','--as-of',anchor,'--json'],env=hist_env,text=True,capture_output=True,timeout=60)
+    assert (result.returncode == 0) == ok, (result.stdout, result.stderr)
+    assert 'test-synthetic-fixture-token' not in result.stdout + result.stderr
+    return json.loads(result.stdout), result
+subprocess.run([str(cmd),'sync',*scope,'--input',str(export)],env=hist_env,text=True,capture_output=True,check=True)  # offline account context
+calls_log.unlink(missing_ok=True)
+full, _ = hist()
+assert full['status'] == 'complete', full
+lines = calls_log.read_text().splitlines()
+assert [line.split()[0] for line in lines] == ['collect','insights','insights','insights'], lines
+hist_dir = pathlib.Path(full['report_path']).parents[3]
+snapshots = [json.loads((p/'manifest.json').read_text()) for p in (hist_dir/'data/snapshots').iterdir()]
+snapshots = [m for m in snapshots if sorted(m['scope']['levels']) == sorted(provider_levels)]
+assert len(snapshots) == 4 and all(m['status'] == 'complete' for m in snapshots), [(m['scope']['levels'], m['status']) for m in snapshots]
+reused = [m for m in snapshots if m['source'].get('inventory_source')]
+assert len(reused) == 3 and all(m['source']['inventory_source']['period'] == 'yesterday' for m in reused)
+campaigns = {(hist_dir/'data/snapshots'/m['snapshot_id']/'campaigns.json').read_text() for m in snapshots}
+assert len(campaigns) == 1, 'all windows must share the single inventory read'
+scopes = {m['scope_key'] for m in snapshots}
+assert len(scopes) == 4
+calls_log.unlink()
+(tmp / 'provider-rate-limit').write_text(plan['periods'][2]['since'])
+limited, limited_run = hist(ok=False)
+assert limited['status'] == 'partial'
+lines = calls_log.read_text().splitlines()
+assert [line.split()[0] for line in lines] == ['collect','insights','insights'], lines
+assert 'not requested after a Meta rate limit' in limited_run.stderr
+assert limited_run.stderr.count('not requested after a Meta rate limit') == 1
+(tmp / 'provider-rate-limit').unlink()
+print('  PASS reporting CLI: offline source proof, scoped sync/report, copy/move/adoption, canonical failed-refresh fallback, single-inventory history and rate-limit stop')
+PYREPORTING
+then ok "account reporting CLI integration"; else bad "account reporting CLI regression"; fi
+
+# Named BM profiles: synthetic credentials only; no network or real HOME access.
+if python3 - "$CMD" "$TMP" <<'PYBM'
+import json, os, pathlib, shutil, subprocess, sys
+cmd = pathlib.Path(sys.argv[1]).resolve()
+base = pathlib.Path(sys.argv[2]) / 'bm-contracts'
+base.mkdir()
+home = base / 'home'
+home.mkdir()
+secret = home / '.config/ai-local/secrets.env'
+secret.parent.mkdir(parents=True)
+fake_sec = base / 'fake-secrets-env'
+fake_sec.write_text('#!/usr/bin/env python3\nimport os, stat, subprocess, sys\n'
+                    'sf = os.environ.get("SECRETS_ENV_FILE", "")\n'
+                    'st = os.stat(sf)\n'
+                    'if (st.st_mode & 0o077) != 0: raise SystemExit(1)\n'
+                    'env = dict(os.environ)\n'
+                    'for line in open(sf):\n'
+                    '  line = line.strip()\n'
+                    '  if line and "=" in line and not line.startswith("#"):\n'
+                    '    k, v = line.split("=", 1); env[k.strip()] = v.strip()\n'
+                    'if sys.argv[1:2] == ["get"]:\n'
+                    '  val = env.get(sys.argv[2], "")\n'
+                    '  if not val: raise SystemExit(1)\n'
+                    '  print(val); raise SystemExit(0)\n'
+                    'raise SystemExit(subprocess.run(sys.argv[sys.argv.index("--")+1:], env=env).returncode)\n')
+fake_sec.chmod(0o755)
+env = {k:v for k,v in os.environ.items() if not k.startswith(('META_BM_', 'META_ACCESS_TOKEN_', 'meta_ads_'))}
+env.update(HOME=str(home), SECRETS_ENV_FILE=str(secret), SECRETS_ENV_BIN=str(fake_sec),
+           DOTADS_WORKSPACE_ROOT=str(home/'Documents/dotads-meta-report'))
+root = pathlib.Path(env['DOTADS_WORKSPACE_ROOT'])
+TOKEN_KEY = 'ACCESS' + '_TOKEN'  # Avoid scanner-shaped literal fixtures.
+def credentials(extra='', alpha_name='Alpha Business', alpha_token='test-synthetic-alpha-credential'):
+    secret.write_text(f'META_BM_ALPHA_NAME={alpha_name}\nMETA_BM_ALPHA_ID=100\nMETA_BM_ALPHA_{TOKEN_KEY}={alpha_token}\n'
+                      'META_BM_BETA_NAME=Beta Business\nMETA_BM_BETA_ID=200\nMETA_BM_BETA_ACCESS_TOKEN=test-synthetic-beta-credential\n'+extra)
+    secret.chmod(0o600)
+def call(*args, ok=True, custom=None):
+    result = subprocess.run([str(cmd), *args], env=custom or env, text=True, capture_output=True)
+    assert all(token not in result.stdout+result.stderr for token in
+               ('test-synthetic-alpha-credential', 'test-synthetic-beta-credential', 'test-synthetic-lower-credential', 'test-synthetic-another-credential', 'test-synthetic-prefix-credential', 'test-synthetic-prefix-other')), result
+    assert (result.returncode == 0) == ok, (args, result.stdout, result.stderr)
+    return result
+# No-op reconciliation must not pretend that an absent reporting folder is ready.
+no_profiles = call('setup', '--workspace-only')
+assert 'setup skipped' in no_profiles.stdout and 'ready:' not in no_profiles.stdout and not root.exists()
+unknown = call('setup', '--workspace-only', '--bm', 'autokirim', ok=False)
+assert 'No named BM profile matching --bm autokirim' in unknown.stderr
+assert 'not a token-validity check' in unknown.stderr and 'do not replace an existing token' in unknown.stderr
+assert 'meta_ads_token_autokirim' in unknown.stderr and 'meta_ads_bm_id_autokirim' in unknown.stderr
+assert not root.exists()
+# An explicitly selected profile without a nonblank token must fail, not report ready: 0.
+for text,key in [
+    ('meta_ads_bm_id_autokirim=100\nmeta_ads_bm_name_autokirim=Autokirim\nmeta_ads_token_autokirim=   \n','autokirim'),
+    (f'META_BM_ALPHA_NAME=Alpha Business\nMETA_BM_ALPHA_ID=100\nMETA_BM_ALPHA_{TOKEN_KEY}=\n','ALPHA'),
+]:
+    secret.write_text(text); secret.chmod(0o600)
+    assert 'setup skipped' in call('setup','--workspace-only').stdout and not root.exists()
+    selected = call('setup','--workspace-only','--bm',key,ok=False)
+    assert 'was detected' in selected.stderr and 'unavailable or blank' in selected.stderr and not root.exists()
+credentials(alpha_token='')
+call('setup','--workspace-only','--bm','ALPHA',ok=False)
+assert not root.exists(), 'failed explicit setup created the other active BM workspace'
+credentials()
+setup_result = call('setup', '--workspace-only')
+a = root/'alpha-business--bm_100'
+b = root/'beta-business--bm_200'
+assert a.is_dir() and b.is_dir()
+assert str(a) in setup_result.stdout and str(b) in setup_result.stdout
+selected_setup = call('setup','--workspace-only','--bm','ALPHA')
+assert str(a) in selected_setup.stdout and str(b) not in selected_setup.stdout
+for folder in (a,b):
+    assert folder.stat().st_mode & 0o777 == 0o700
+    assert (folder/'bm.json').stat().st_mode & 0o777 == 0o600
+    assert json.loads((folder/'accounts.json').read_text())['accounts'] == {}
+    assert json.loads((folder/'bm.json').read_text())['identity_source'] == 'LOCAL_ENV_UNVERIFIED'
+(a/'NOTES.md').write_text('operator-owned notes')
+before = {str(p):p.read_bytes() for p in root.rglob('*') if p.is_file()}
+call('setup', '--workspace-only')
+assert before == {str(p):p.read_bytes() for p in root.rglob('*') if p.is_file()}
+assert 'Multiple Business Managers' in call('accounts','--local','--json',ok=False).stderr
+call('accounts','--local','--json','--bm','ALPHA')
+call('accounts','--local','--json','--bm','BETA')
+call('accounts','--local','--bm','UNKNOWN',ok=False)
+call('init','draft','--bm','ALPHA')
+brand = json.loads((a/'draft/brand.json').read_text())
+assert brand['business_id'] == '100' and brand['token_env'] == 'META_BM_ALPHA_ACCESS_TOKEN'
+call('init','--account','act_321','--account-name','Named Account','--bm','ALPHA')
+account_dir = a/'Named Account (act_321)'
+assert (account_dir/'campaigns/sample-campaign.json').is_file()
+assert json.loads((account_dir/'brand.json').read_text())['ad_account_id'] == 'act_321'
+call('init','--account','act_321','--bm','ALPHA')
+image = base/'shared.jpg'
+image.write_bytes(b'test-synthetic-shared-image')
+imported = json.loads(call('import-media','--account','act_321',str(image),'--bm','ALPHA','--json').stdout)
+assert pathlib.Path(imported['destination_path']).parent == a/'assets/images'
+call('import-media','--account','act_321',str(image),'--bm','ALPHA','--temporary','--json')
+call('import-media','--account','act_321',str(image),'--bm','ALPHA','--temporary','--move',ok=False)
+assert image.exists()
+# Offline collection creates a readable account folder under the selected BM.
+export = pathlib.Path(sys.argv[2])/'reporting-cli/export.json'
+if export.exists():
+    call('sync','--account','act_123','--since','2026-09-01','--until','2026-09-30','--levels','ad','--input',str(export),'--bm','BETA','--json')
+    entries = json.loads((b/'accounts.json').read_text())['accounts']
+    assert entries['act_123']['directory'].endswith(' (act_123)')
+    report = json.loads(call('report','--account','act_123','--bm','BETA','--json').stdout)
+    assert (pathlib.Path(report['report_directory'])/'ads.md').is_file()
+    assert not (pathlib.Path(report['report_directory'])/'ads.csv').exists()
+# Names may change, but saved BM ID bindings keep stable directories and notes.
+credentials(alpha_name='Renamed Alpha', alpha_token='test-synthetic-rotated-credential')
+renamed_setup = call('setup','--workspace-only')
+assert str(a) in renamed_setup.stdout and str(root/'renamed-alpha--bm_100') not in renamed_setup.stdout
+assert not (root/'renamed-alpha--bm_100').exists()
+assert (a/'NOTES.md').read_text() == 'operator-owned notes'
+credentials('META_BM_ALIAS_NAME=Alias\nMETA_BM_ALIAS_ID=100\nMETA_BM_ALIAS_ACCESS_TOKEN=test-synthetic-alias\n')
+assert 'same BM ID' in call('setup','--workspace-only',ok=False).stderr
+credentials('META_BM_GAMMA_NAME=Gamma\nMETA_BM_GAMMA_ID=300\nMETA_BM_GAMMA_ACCESS_TOKEN=test-synthetic-alpha-credential\n')
+call('setup','--workspace-only',ok=False)
+credentials()
+# An explicit wrong token reference must never fall back to another BM or ambient token.
+call('accounts','--bm','ALPHA','--token-env','META_BM_BETA_ACCESS_TOKEN',ok=False)
+fake = base/'meta'
+fake.write_text('#!/bin/sh\nprintf "meta 1.2.0\\n"\n')
+fake.chmod(0o755)
+credentials(alpha_token='')
+missing_env = dict(env, ACCESS_TOKEN='test-synthetic-ambient', META_ACCESS_TOKEN='test-synthetic-legacy', META_ADS_BIN=str(fake))
+assert 'Unable to load' in call('run','--bm','ALPHA','--','auth','status',ok=False,custom=missing_env).stderr
+credentials(f'META_BM_GAMMA_NAME=Gamma\nMETA_BM_GAMMA_ID=300\nMETA_BM_GAMMA_{TOKEN_KEY}=\n')
+call('setup','--workspace-only')
+assert not (root/'gamma--bm_300').exists()
+# Existing candidate and legacy trees are never adopted or moved implicitly.
+legacy = root/'act_999--legacy'
+legacy.mkdir()
+(legacy/'NOTES.md').write_text('legacy')
+credentials('META_BM_GAMMA_NAME=Gamma\nMETA_BM_GAMMA_ID=300\nMETA_BM_GAMMA_ACCESS_TOKEN=test-synthetic-gamma\n')
+collision = root/'gamma--bm_300'
+collision.mkdir()
+(collision/'NOTES.md').write_text('untouched')
+call('setup','--workspace-only',ok=False)
+assert (collision/'NOTES.md').read_text() == 'untouched' and not (collision/'bm.json').exists()
+assert (legacy/'NOTES.md').read_text() == 'legacy'
+# Reject symlinks before touching the destination.
+linked = base/'linked'
+linked.symlink_to(root, target_is_directory=True)
+call('setup','--workspace-only',ok=False,custom=dict(env,DOTADS_WORKSPACE_ROOT=str(linked)))
+# Environment-only profiles work without a secrets file (e.g. secrets-env run).
+empty_home = base/'ambient-home'
+empty_home.mkdir()
+ambient = dict(env, HOME=str(empty_home), SECRETS_ENV_FILE=str(empty_home/'missing.env'),
+               DOTADS_WORKSPACE_ROOT=str(empty_home/'reports'), META_BM_SOLO_NAME='Solo BM',
+               META_BM_SOLO_ID='400', META_BM_SOLO_ACCESS_TOKEN='test-synthetic-solo')
+call('setup','--workspace-only',custom=ambient)
+call('accounts','--local','--json',custom=ambient)
+# Saved key or token reference cannot silently acquire another BM ID.
+ambient_root = pathlib.Path(ambient['DOTADS_WORKSPACE_ROOT'])
+saved_binding = ambient_root/'solo-bm--bm_400/bm.json'
+original_binding = saved_binding.read_bytes()
+changed_id = dict(ambient, META_BM_SOLO_ID='401')
+assert 'Saved BM ID conflicts' in call('setup','--workspace-only',custom=changed_id,ok=False).stderr
+assert not (ambient_root/'solo-bm--bm_401').exists() and saved_binding.read_bytes() == original_binding
+# Exercise token-reference protection even when the saved key no longer matches.
+metadata = json.loads(original_binding); metadata['key'] = 'SAVED_OTHER_KEY'
+saved_binding.write_text(json.dumps(metadata))
+assert 'Saved BM ID conflicts' in call('setup','--workspace-only',custom=changed_id,ok=False).stderr
+assert not (ambient_root/'solo-bm--bm_401').exists()
+saved_binding.write_bytes(original_binding)
+# Post-pull reconciliation uses bin/dotads-reconcile (invoked offline by dotfiles/dot-eco).
+link_home = base/'device-home'
+link_home.mkdir(parents=True)
+fake_sec = base/'fake-secrets-env-reconcile'
+fake_sec.write_text('#!/usr/bin/env python3\nimport os, subprocess, sys\nenv = dict(os.environ)\n'
+                    'for line in open(os.environ["SECRETS_ENV_FILE"]):\n'
+                    '  line = line.strip()\n'
+                    '  if line and "=" in line and not line.startswith("#"):\n'
+                    '    k, v = line.split("=", 1); env[k] = v\n'
+                    'raise SystemExit(subprocess.run(sys.argv[sys.argv.index("--")+1:], env=env).returncode)\n')
+fake_sec.chmod(0o755)
+link_env = dict(ambient, HOME=str(link_home), SECRETS_ENV_BIN=str(fake_sec),
+                SECRETS_ENV_FILE=str(secret),
+                DOTADS_WORKSPACE_ROOT=str(link_home/'Documents/dotads-meta-report'))
+reconcile_bin = cmd.parent / 'dotads-reconcile'
+for _ in range(2):
+    result = subprocess.run([str(reconcile_bin)], env=link_env, text=True, capture_output=True)
+    assert result.returncode == 0, result.stdout+result.stderr
+assert (link_home/'Documents/dotads-meta-report/solo-bm--bm_400/bm.json').is_file()
+# Preferred lowercase naming: suffix is a local label, BM ID is never guessed.
+secret.write_text('meta_ads_token_autolaris=test-synthetic-lower-credential\nmeta_ads_bm_id_autolaris=500\n'
+                  'meta_ads_token_another=test-synthetic-another-credential\nmeta_ads_bm_id_another=600\nmeta_ads_bm_name_another=Another Business\n')
+secret.chmod(0o600)
+call('setup','--workspace-only')
+lower = root/'autolaris--bm_500'
+assert (lower/'bm.json').is_file() and (root/'another-business--bm_600/bm.json').is_file()
+assert json.loads((lower/'bm.json').read_text())['token_env'] == 'meta_ads_token_autolaris'
+call('accounts','--local','--bm','autolaris','--json')
+call('accounts','--local','--bm','AUTOLARIS','--json')
+call('accounts','--local','--json',ok=False)
+call('init','--bm','autolaris','--account','act_321','--account-name','Lower Account')
+lower_brand = lower/'Lower Account (act_321)/brand.json'
+assert json.loads(lower_brand.read_text())['token_env'] == 'meta_ads_token_autolaris'
+fake.write_text('#!/usr/bin/python3\nimport os\nassert os.environ.get("ACCESS_TOKEN") == "test-synthetic-lower-credential"\nassert os.environ.get("BUSINESS_ID") == "500"\nassert os.environ.get("AD_ACCOUNT_ID") == "act_321"\nprint("selected-profile-ok")\n')
+assert 'selected-profile-ok' in call('run','--bm','autolaris','--brand',str(lower_brand),'--','ads','campaign','list',custom=dict(env,META_ADS_BIN=str(fake))).stdout
+fake.write_text('#!/usr/bin/python3\nimport os\nassert os.environ.get("ACCESS_TOKEN") == "test-synthetic-lower-credential"\nassert os.environ.get("BUSINESS_ID") == "500"\nassert "AD_ACCOUNT_ID" not in os.environ\nprint("brandless-selected-profile-ok")\n')
+assert 'brandless-selected-profile-ok' in call('run','--bm','autolaris','--','auth','status',custom=dict(env,META_ADS_BIN=str(fake),BUSINESS_ID='600',AD_ACCOUNT_ID='act_999')).stdout
+call('run','--bm','autolaris','--brand',str(a/'draft/brand.json'),'--','auth','status',ok=False)
+call('accounts','--bm','autolaris','--token-env','meta_ads_token_another',ok=False)
+lower_config = secret.read_text()
+# Distinct legacy/lowercase profiles coexist; duplicate aliases and identities do not.
+secret.write_text(lower_config+'META_BM_LEGACY_NAME=Legacy\nMETA_BM_LEGACY_ID=700\nMETA_BM_LEGACY_ACCESS_TOKEN=test-synthetic-legacy-distinct\n')
+call('setup','--workspace-only')
+call('accounts','--local','--bm','legacy','--json')
+secret.write_text(lower_config+'META_BM_AUTOLARIS_NAME=Legacy Alias\nMETA_BM_AUTOLARIS_ID=500\nMETA_BM_AUTOLARIS_ACCESS_TOKEN=test-synthetic-alias\n')
+call('setup','--workspace-only',ok=False)
+secret.write_text(lower_config+'META_BM_DUPLICATE_NAME=Duplicate\nMETA_BM_DUPLICATE_ID=500\nMETA_BM_DUPLICATE_ACCESS_TOKEN=test-synthetic-duplicate\n')
+call('setup','--workspace-only',ok=False)
+secret.write_text('meta_ads_token_autolaris=test-synthetic-lower-credential\n')
+assert 'numeric BM ID' in call('setup','--workspace-only',ok=False).stderr
+secret.write_text('meta_ads_token_Upper=test-synthetic-invalid\nmeta_ads_bm_id_Upper=900\n')
+call('setup','--workspace-only',ok=False)
+secret.write_text('meta_ads_token_=test-synthetic-invalid\n')
+call('setup','--workspace-only',ok=False)
+secret.write_text(lower_config.replace('meta_ads_token_another=test-synthetic-another-credential','meta_ads_token_another=test-synthetic-lower-credential'))
+call('setup','--workspace-only',ok=False)
+secret.write_text(lower_config.replace('meta_ads_token_autolaris=test-synthetic-lower-credential','meta_ads_token_autolaris='))
+call('run','--bm','autolaris','--brand',str(lower_brand),'--','auth','status',ok=False,custom=dict(env,ACCESS_TOKEN='test-synthetic-ambient',META_ACCESS_TOKEN='test-synthetic-generic'))
+# Lowercase injected env works without the secrets file too.
+for key in ('META_BM_SOLO_NAME','META_BM_SOLO_ID','META_BM_SOLO_ACCESS_TOKEN'):
+    ambient.pop(key, None)
+ambient.update(meta_ads_token_solo='test-synthetic-lower-solo',meta_ads_bm_id_solo='800')
+# Reusing SOLO with a new ID/format is reconciliation, not a new-profile setup.
+call('setup','--workspace-only',custom=ambient,ok=False)
+ambient['DOTADS_WORKSPACE_ROOT'] = str(empty_home/'lowercase-clean-reports')
+call('setup','--workspace-only',custom=ambient)
+call('accounts','--local','--bm','solo','--json',custom=ambient)
+# Existing named-token references remain intact; IDs are explicit, not inferred from tokens.
+compat_root = base/'named-token-reports'
+compat_env = dict(env, DOTADS_WORKSPACE_ROOT=str(compat_root))
+compat_config = ('META_ACCESS_TOKEN_AUTOLARIS=test-synthetic-prefix-credential\nMETA_BM_AUTOLARIS_ID=900\n'
+                 'META_ACCESS_TOKEN_OTHER=test-synthetic-prefix-other\nMETA_BM_OTHER_ID=901\nMETA_BM_OTHER_NAME=Other Business\n')
+secret.write_text(compat_config)
+call('setup','--workspace-only','--bm','autolaris',custom=compat_env)
+compat_bm = compat_root/'autolaris--bm_900'
+assert json.loads((compat_bm/'bm.json').read_text())['token_env'] == 'META_ACCESS_TOKEN_AUTOLARIS'
+assert not (compat_root/'other-business--bm_901').exists()
+call('accounts','--local','--bm','AUTOLARIS','--json',custom=compat_env)
+call('setup','--workspace-only','--bm','autokirim',custom=compat_env,ok=False)
+call('init','--account','act_421','--account-name','Existing Token Account','--bm','autolaris',custom=compat_env)
+compat_brand = compat_bm/'Existing Token Account (act_421)/brand.json'
+assert json.loads(compat_brand.read_text())['token_env'] == 'META_ACCESS_TOKEN_AUTOLARIS'
+fake.write_text('#!/usr/bin/python3\nimport os\nassert os.environ.get("ACCESS_TOKEN") == "test-synthetic-prefix-credential"\nassert os.environ.get("BUSINESS_ID") == "900"\nassert os.environ.get("AD_ACCOUNT_ID") == "act_421"\nprint("existing-token-reference-ok")\n')
+assert 'existing-token-reference-ok' in call('run','--bm','autolaris','--brand',str(compat_brand),'--','ads','campaign','list',custom=dict(compat_env,META_ADS_BIN=str(fake))).stdout
+call('accounts','--bm','autolaris','--token-env','META_ACCESS_TOKEN_OTHER',custom=compat_env,ok=False)
+call('setup','--workspace-only',custom=compat_env)
+assert (compat_root/'other-business--bm_901/bm.json').is_file()
+before_compat = {str(p):p.read_bytes() for p in compat_root.rglob('*') if p.is_file()}
+for conflict in [
+    compat_config+f'META_BM_AUTOLARIS_{TOKEN_KEY}=\n',
+    compat_config+'meta_ads_token_autolaris=test-synthetic-other-format\nmeta_ads_bm_id_autolaris=900\n',
+    compat_config.replace('META_BM_OTHER_ID=901','META_BM_OTHER_ID=900'),
+    compat_config.replace('test-synthetic-prefix-other','test-synthetic-prefix-credential'),
+]:
+    secret.write_text(conflict)
+    call('setup','--workspace-only',custom=compat_env,ok=False)
+    assert before_compat == {str(p):p.read_bytes() for p in compat_root.rglob('*') if p.is_file()}
+secret.write_text(compat_config.replace('test-synthetic-prefix-credential',''))
+call('setup','--workspace-only','--bm','autolaris',custom=compat_env,ok=False)
+missing_prefix = call('run','--bm','autolaris','--brand',str(compat_brand),'--','auth','status',ok=False,
+                      custom=dict(compat_env,META_ADS_BIN=str(fake),ACCESS_TOKEN='test-synthetic-ambient',META_ACCESS_TOKEN='test-synthetic-generic'))
+assert 'Unable to load' in missing_prefix.stderr and 'existing-token-reference-ok' not in missing_prefix.stdout
+secret.write_text('META_ACCESS_TOKEN_AUTOLARIS=test-synthetic-prefix-credential\n')
+no_id_root = base/'named-token-without-id'
+assert 'numeric BM ID' in call('setup','--workspace-only',custom=dict(compat_env,DOTADS_WORKSPACE_ROOT=str(no_id_root)),ok=False).stderr
+assert not no_id_root.exists()
+# A saved prefix-token reference is never silently switched to the other legacy convention.
+secret.write_text(compat_config.replace('META_ACCESS_TOKEN_AUTOLARIS=',f'META_BM_AUTOLARIS_{TOKEN_KEY}=')+'META_BM_AUTOLARIS_NAME=AUTOLARIS\n')
+assert 'explicit reconciliation' in call('setup','--workspace-only','--bm','autolaris',custom=compat_env,ok=False).stderr
+secret.write_text(compat_config+'META_BM_AUTOLARIS_NAME=Renamed Business\n')
+renamed_prefix = call('setup','--workspace-only','--bm','autolaris',custom=compat_env)
+assert str(compat_bm) in renamed_prefix.stdout and not (compat_root/'renamed-business--bm_900').exists()
+assert json.loads((compat_bm/'bm.json').read_text())['token_env'] == 'META_ACCESS_TOKEN_AUTOLARIS'
+# Same parser also handles already-injected legacy named tokens without a secret file.
+injected_prefix = {k:v for k,v in ambient.items() if not k.startswith(('meta_ads_', 'META_BM_', 'META_ACCESS_TOKEN_'))}
+injected_prefix.update(DOTADS_WORKSPACE_ROOT=str(base/'injected-named-token'), META_ACCESS_TOKEN_AUTOLARIS='test-synthetic-prefix-credential', META_BM_AUTOLARIS_ID='900')
+call('setup','--workspace-only','--bm','autolaris',custom=injected_prefix)
+# Offline SDK version notice: post-pull setup only reads installed metadata, never installs.
+sdk_py = base/'sdk-python'
+def sdk_env(version):
+    sdk_py.write_text('#!/bin/sh\necho "$0 $*" >> "' + str(base/'sdk-calls') + '"\nprintf "1.x\\n' + version + '\\n"\n')
+    sdk_py.chmod(0o755)
+    return dict(injected_prefix, DOTADS_META_PYTHON=str(sdk_py))
+old = call('setup','--workspace-only','--bm','autolaris',custom=sdk_env('24.0.1'))
+assert 'NOTICE: dotads-meta: meta-ads 1.x uses facebook-business 24.0.1' in old.stdout, old.stdout
+assert 'Upgrade: dotads-meta setup' in old.stdout and '2026-11-10' in old.stdout
+current = call('setup','--workspace-only','--bm','autolaris',custom=sdk_env('26.0.2'))
+assert 'NOTICE:' not in current.stdout
+broken = dict(injected_prefix, DOTADS_META_PYTHON=str(base/'missing-python'))
+assert 'NOTICE:' not in call('setup','--workspace-only','--bm','autolaris',custom=broken).stdout
+calls = (base/'sdk-calls').read_text()
+assert 'pip' not in calls and 'install' not in calls, 'workspace setup must not install'
+print('  PASS BM profiles: existing prefix/legacy/lowercase env, exact token references, explicit IDs, conflicts, case-insensitive selection and device relink')
+PYBM
+then ok "BM auto-setup and device-pull reconciliation"; else bad "BM auto-setup regression"; fi
+
+[ "$f" -eq 0 ] && { echo "dotads-meta-test: PASS"; exit 0; }
+echo "dotads-meta-test: $f case(s) failed" >&2
+exit 1

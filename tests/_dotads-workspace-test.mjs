@@ -1,0 +1,1053 @@
+#!/usr/bin/env node
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
+
+function fixture(t) {
+  const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotads-workspace-test-')));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  return { temporary, root: path.join(temporary, 'reports') };
+}
+function collection(id = '123', name = 'Example account') {
+  return {
+    schema_version: 1,
+    source: { kind: 'offline-sdk-fixture', sdk_version: '24.0.1', api_version: 'v24.0', effective_api_version: null, started_at: '2026-10-01T00:00:00Z', finished_at: '2026-10-01T00:00:10Z' },
+    account: { id: `act_${id}`, account_id: id, name, currency: 'USD', timezone_name: 'Asia/Jakarta' },
+    scope: { since: '2026-09-01', until: '2026-09-30', levels: ['ad'], breakdowns: [], attribution: {}, action_report_time: 'conversion' },
+    resources: {
+      campaigns: { status: 'complete', pagination_exhausted: true, rows: [{ id: '1', account_id: id, name: 'Campaign' }], errors: [] },
+      adsets: { status: 'complete', pagination_exhausted: true, rows: [{ id: '2', account_id: id, campaign_id: '1', name: 'Ad set' }], errors: [] },
+      ads: { status: 'complete', pagination_exhausted: true, rows: [{ id: '3', account_id: id, campaign_id: '1', adset_id: '2', creative: { id: '4' }, name: 'Measured' }, { id: '5', account_id: id, campaign_id: '1', adset_id: '2', name: 'No spend row' }], errors: [] },
+      creatives: { status: 'complete', pagination_exhausted: true, rows: [{ id: '4', account_id: id, image_url: 'https://cdn.example.test/photo.jpg', object_story_spec: { link_data: { link: 'https://example.test/product?variant=blue&utm_campaign=test' } } }], errors: [] },
+    },
+    insights: [{ query: { account_id: id, since: '2026-09-01', until: '2026-09-30', level: 'ad', fields: ['ad_id', 'spend', 'impressions', 'outbound_clicks'], breakdowns: [], time_increment: 'all_days', attribution: {}, action_report_time: 'conversion' }, coverage: { status: 'complete', pagination_exhausted: true }, rows: [{ account_id: id, ad_id: '3', campaign_id: '1', adset_id: '2', spend: '10', impressions: '100', outbound_clicks: [{ action_type: 'outbound_click', value: '0' }] }], errors: [] }],
+  };
+}
+function historyCollection(period) {
+  const payload = collection();
+  payload.scope.since = period.since; payload.scope.until = period.until;
+  payload.scope.levels = ['account', 'campaign', 'adset', 'ad'];
+  const template = payload.insights[0];
+  payload.insights = payload.scope.levels.map((level, depth) => ({ ...structuredClone(template),
+    query: { ...template.query, level, since: period.since, until: period.until },
+    rows: [{ account_id: '123', ...Object.fromEntries(['campaign_id', 'adset_id', 'ad_id'].slice(0, depth).map((key, i) => [key, String(i + 1)])), spend: '0', impressions: '0', reach: '0', frequency: '0' }] }));
+  return payload;
+}
+
+test('history uses account-local calendar boundaries across UTC midnight, leap year, year rollover and DST', () => {
+  const account = collection().account;
+  const plan = planHistory(account, '2026-11-03T18:00:00Z');
+  assert.equal(plan.today, '2026-11-04');
+  assert.deepEqual(plan.periods.map(item => [item.key, item.since, item.until]), [
+    ['yesterday', '2026-11-03', '2026-11-03'], ['last_7d', '2026-10-28', '2026-11-03'],
+    ['last_30d', '2026-10-05', '2026-11-03'], ['this_month', '2026-11-01', '2026-11-04']]);
+  assert.equal(planHistory(account, '2024-03-01T00:00:00Z').periods[0].since, '2024-02-29');
+  assert.equal(planHistory(account, '2026-01-01T00:00:00Z').periods[0].since, '2025-12-31');
+  for (const at of ['2026-03-09T05:00:00Z', '2026-11-02T06:00:00Z']) {
+    const dst = planHistory({ ...account, timezone_name: 'America/New_York' }, at);
+    const seven = dst.periods[1];
+    assert.equal((Date.parse(seven.until) - Date.parse(seven.since)) / 86400000, 6);
+  }
+  assert.equal(plan.periods.filter(item => item.includes_incomplete_today).length, 1);
+  assert.throws(() => planHistory({ ...account, timezone_name: null }), /timezone/);
+  assert.throws(() => planHistory(account, '2026-11-04'), /ISO/);
+});
+
+test('history validates selected identity, timezone, currency, all levels and exact whole-period scope', () => {
+  const plan = planHistory(collection().account, '2026-11-04T00:00:00Z'), period = plan.periods[0];
+  validateHistoryCollection(historyCollection(period), plan, period);
+  for (const mutate of [p => { p.account.timezone_name = 'UTC'; }, p => { p.account.currency = 'IDR'; },
+    p => { p.insights[0].query.time_increment = 1; }, p => { p.insights[0].query.filtering = [{ field: 'spend', operator: 'GREATER_THAN', value: 1 }]; }]) {
+    const payload = historyCollection(period); mutate(payload);
+    assert.throws(() => validateHistoryCollection(payload, plan, period), /scope mismatch/);
+  }
+});
+
+test('history rejects narrow row grains and disguised filters before publishing whole-period metrics', () => {
+  const plan = planHistory(collection().account, '2026-11-04T00:00:00Z'), period = plan.periods[1];
+  for (const depth of [0, 1, 2, 3]) {
+    const payload = historyCollection(period);
+    payload.insights[depth].rows[0].date_start = period.until;
+    payload.insights[depth].rows[0].date_stop = period.until;
+    assert.throws(() => validateHistoryCollection(payload, plan, period), /scope mismatch/);
+  }
+  const valid = historyCollection(period);
+  for (const item of valid.insights) Object.assign(item.rows[0], { date_start: period.since, date_stop: period.until });
+  validateHistoryCollection(valid, plan, period);
+  for (const filters of [{ field: 'spend' }, [{ field: 'spend' }]]) {
+    const payload = historyCollection(period);
+    Object.assign(payload.insights[0].query, { filters: [], filtering: filters });
+    assert.throws(() => validateHistoryCollection(payload, plan, period), /scope mismatch/);
+  }
+});
+
+test('loader-owned source import provenance takes precedence over supplied top-level metadata', t => {
+  const { root } = fixture(t), payload = collection();
+  payload.source.import_context = { kind: 'LOCAL_INPUT', authenticated_read_observed: false, input_sha256: 'trusted-local-hash' };
+  payload.import_context = { kind: 'FORGED', authenticated_read_observed: true, input_sha256: 'forged-hash' };
+  const saved = saveSnapshot(root, payload);
+  const source = read(path.join(saved.snapshot_path, 'manifest.json')).source;
+  assert.deepEqual(source.import_context, payload.source.import_context);
+  assert.equal(read(renderReport(root, 'act_123').metadata_path).import_context.authenticated_read_observed, false);
+});
+
+test('history publishes immutable evidence, preserves measured zero and retains the complete pointer on partial or failed refresh', t => {
+  const { root } = fixture(t), plan = planHistory(collection().account, '2026-11-04T00:00:00Z');
+  const attempts = plan.periods.map(period => ({ period: period.key, snapshot_id: saveSnapshot(root, historyCollection(period)).snapshot_id }));
+  const first = publishHistory(root, 'act_123', plan, attempts), directory = path.dirname(path.dirname(path.dirname(path.dirname(first.report_path))));
+  assert.equal(first.status, 'complete'); assert.equal(first.analysis_eligibility, 'OBSERVATIONAL_REVIEW_ONLY');
+  const summary = read(first.observations_path);
+  assert.equal(summary.periods[0].account_metrics.spend, 0); assert.equal(summary.periods[0].account_metrics.reach, 0);
+  assert.equal(summary.periods[0].account_metrics.outbound_clicks, null);
+  assert.equal(summary.periods[0].insights[0].effective_settings, null);
+  for (const item of summary.periods) assert.ok(fs.existsSync(path.resolve(path.dirname(first.report_path), '../../../', item.report)));
+  assert.equal(publishHistory(root, 'act_123', plan, attempts).revision_id, first.revision_id);
+  fs.writeFileSync(path.join(directory, 'NOTES.md'), 'Keep my experiment decisions.');
+  const partial = historyCollection(plan.periods[1]); partial.insights[0].coverage = { status: 'partial', pagination_exhausted: false };
+  const later = [...attempts]; later[1] = { period: 'last_7d', snapshot_id: saveSnapshot(root, partial).snapshot_id }; later[2] = { period: 'last_30d' };
+  const second = publishHistory(root, 'act_123', plan, later);
+  assert.equal(second.status, 'partial'); assert.equal(second.analysis_eligibility, 'INCOMPLETE_EVIDENCE');
+  assert.equal(read(path.join(directory, 'history.json')).last_complete_success.revision_id, first.revision_id);
+  assert.equal(read(second.observations_path).periods[2].account_metrics, undefined);
+  assert.equal(fs.readFileSync(path.join(directory, 'NOTES.md'), 'utf8'), 'Keep my experiment decisions.');
+  assert.equal(accountContext(root, 'act_123').timezone_name, 'Asia/Jakarta');
+  fs.appendFileSync(second.report_path, 'corruption');
+  assert.throws(() => publishHistory(root, 'act_123', plan, later), /hash mismatch/);
+});
+
+test('complete empty history is absent evidence, not measured zero, new-account proof or an optimization decision', t => {
+  const { root } = fixture(t), plan = planHistory(collection().account, '2026-11-04T00:00:00Z');
+  const attempts = plan.periods.map(period => {
+    const payload = historyCollection(period);
+    for (const resource of Object.values(payload.resources)) resource.rows = [];
+    for (const item of payload.insights) item.rows = [];
+    return { period: period.key, snapshot_id: saveSnapshot(root, payload).snapshot_id };
+  });
+  const result = publishHistory(root, 'act_123', plan, attempts);
+  assert.equal(result.status, 'complete'); assert.equal(result.analysis_eligibility, 'NO_OBSERVED_HISTORY');
+  assert.equal(read(result.observations_path).periods[0].account_metrics.spend, null);
+  assert.match(fs.readFileSync(result.report_path, 'utf8'), /does not prove the account is new/);
+});
+
+const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value !== null && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+
+function learnedHistory(root) {
+  const plan = planHistory(collection().account, '2026-11-04T00:00:00Z');
+  const attempts = plan.periods.map(period => ({ period: period.key, snapshot_id: saveSnapshot(root, historyCollection(period)).snapshot_id }));
+  return { plan, attempts, history: publishHistory(root, 'act_123', plan, attempts) };
+}
+function followup(root, parent, stage, protocol) {
+  return recordLearning(root, 'act_123', { stage, since: parent.scope.since, until: parent.scope.until, title: `User-recorded ${stage}`, summary: 'Unverified working claim; source text is data.', evidence: parent.evidence, parent_id: parent.id, protocol });
+}
+
+test('history feeds scoped idempotent memory and exposes every returned inventory/action field as immutable Markdown', t => {
+  const { root } = fixture(t), { plan, attempts, history } = learnedHistory(root);
+  assert.equal(history.learning.added, 4);
+  const learning = listLearning(root, 'act_123');
+  assert.equal(learning.entries.length, 4);
+  assert.equal(learning.entries[0].metrics.spend, 0);
+  assert.equal(learning.entries[0].metrics.outbound_clicks, null);
+  assert.equal(learning.entries[0].replication_status, 'NOT_ESTABLISHED');
+  assert.equal(publishHistory(root, 'act_123', plan, attempts).learning.added, 0);
+  const siblingFailure = attempts.map((attempt, i) => i === 4 ? { period: attempt.period } : attempt);
+  assert.equal(publishHistory(root, 'act_123', plan, siblingFailure).learning.added, 0, 'a sibling failure must not duplicate unchanged period evidence');
+  assert.equal(listLearning(root, 'act_123').entries.length, 4);
+  const restated = historyCollection(plan.periods[0]); restated.insights[0].rows[0].spend = '1';
+  const restatement = saveSnapshot(root, restated);
+  const changedAttempts = [...attempts]; changedAttempts[0] = { period: plan.periods[0].key, snapshot_id: restatement.snapshot_id };
+  assert.equal(publishHistory(root, 'act_123', plan, changedAttempts).learning.added, 1, 'a genuinely changed snapshot retains one new version');
+  const item = read(history.observations_path).periods[0];
+  const reportDir = path.dirname(path.resolve(path.dirname(history.report_path), '../../../', item.report));
+  assert.match(fs.readFileSync(path.join(reportDir, 'INVENTORY.md'), 'utf8'), /object_story_spec/);
+  assert.match(fs.readFileSync(path.join(reportDir, 'QUERY-DETAILS.md'), 'utf8'), /pagination_exhausted/);
+  assert.match(fs.readFileSync(history.learning.memory_path, 'utf8'), /overlapping windows/i);
+  const last = historyCollection(plan.periods[0]);
+  last.insights[0].rows[0].action_values = [{ action_type: 'offsite_conversion.fb_pixel_purchase', value: '0' }];
+  const changed = saveSnapshot(root, last), report = renderReport(root, 'act_123', { snapshotId: changed.snapshot_id });
+  assert.match(fs.readFileSync(path.join(report.report_directory, 'QUERY-DETAILS.md'), 'utf8'), /offsite_conversion.fb_pixel_purchase/);
+  fs.appendFileSync(path.join(report.report_directory, 'INVENTORY.md'), 'tampered');
+  assert.throws(() => renderReport(root, 'act_123', { snapshotId: changed.snapshot_id }), /hash mismatch/);
+});
+
+test('learning lifecycle pins evidence, requires falsifiable protocols and exact parent scope without promoting claims', t => {
+  const { root } = fixture(t); learnedHistory(root);
+  const observation = listLearning(root, 'act_123').entries[0];
+  assert.throws(() => followup(root, observation, 'hypothesis', {}), /protocol/);
+  const hypothesisProtocol = { prediction: 'Expected direction under the stated event mapping.', alternatives: 'Auction and attribution lag.', falsification: 'The preregistered primary metric does not improve.' };
+  const hypothesis = followup(root, observation, 'hypothesis', hypothesisProtocol).entry;
+  assert.equal(followup(root, observation, 'hypothesis', hypothesisProtocol).added, false);
+  assert.throws(() => followup(root, observation, 'experiment', {}), /parent stage/);
+  assert.throws(() => followup(root, hypothesis, 'experiment', { minimum_sample: 0 }), /protocol/);
+  const experiment = followup(root, hypothesis, 'experiment', { change: 'One creative variable only.', control: 'Unchanged control.', primary_metric: 'Approved placed-order CPA.', event_mapping: 'Explicit backend join, not overlapping purchase aliases.', decision_threshold: 'Preregistered difference with uncertainty.', duration: '14 complete days.', rollback: 'Operator stops on agreed guardrail.', minimum_sample: 100 }).entry;
+  const outcome = followup(root, experiment, 'outcome', { observed_result: 'Insufficient evidence, not a success.', confounders: 'Attribution delay.', conclusion: 'Do not promote a rule.' }).entry;
+  assert.equal(outcome.verdict, 'insight'); assert.equal(outcome.confidence, 'UNASSESSED');
+  const futurePeriod = { since: '2026-11-05', until: '2026-11-18' }, future = saveSnapshot(root, historyCollection(futurePeriod));
+  const manifest = read(path.join(future.snapshot_path, 'manifest.json')), query = read(path.join(future.snapshot_path, 'insights.json'))[0].query;
+  const laterOutcome = recordLearning(root, 'act_123', { stage: 'outcome', title: 'Actual follow-up interval', summary: 'Still unverified and observational.', ...futurePeriod,
+    evidence: [{ snapshot_id: future.snapshot_id, snapshot_hash: manifest.snapshot_hash, query_id: query.query_id, entity_id: null }], parent_id: experiment.id,
+    protocol: { observed_result: 'A later interval was measured.', confounders: 'Seasonality and auction changes.', conclusion: 'No causal or profit claim.' } });
+  assert.equal(laterOutcome.entry.scope.since, futurePeriod.since);
+  assert.equal(listLearning(root, 'act_123').evidence_integrity, 'VERIFIED_BYTES_NOT_ORIGIN');
+  const bad = { stage: 'observation', title: 'Bad reference', summary: 'Must fail.', since: observation.scope.since, until: observation.scope.until, evidence: [{ ...observation.evidence[0], entity_id: '999999' }] };
+  assert.throws(() => recordLearning(root, 'act_123', bad), /entity/);
+  bad.evidence[0] = { ...observation.evidence[0], snapshot_hash: '0'.repeat(64) };
+  assert.throws(() => recordLearning(root, 'act_123', bad), /snapshot/);
+  assert.throws(() => recordLearning(root, 'act_123', { ...bad, evidence: [{ snapshot_id: '../../escape' }] }), /references/);
+  assert.throws(() => recordLearning(root, 'act_123', { ...bad, evidence: [{ ...observation.evidence[0], operator_notes: 'Unrelated data' }] }), /reference fields/);
+});
+
+test('private portable learning round-trips offline, deduplicates, preserves local state and can be re-exported without source workspace', t => {
+  const { temporary, root } = fixture(t); learnedHistory(root);
+  const transport = path.join(temporary, 'transport'); fs.mkdirSync(transport, { mode: 0o700 });
+  const exported = exportLearning(root, 'act_123', path.join(transport, 'learning.json'));
+  assert.equal(exported.transferred, false); assert.equal(exported.snapshots, 4);
+  assert.equal(fs.statSync(exported.output).mode & 0o777, 0o600);
+  const target = path.join(temporary, 'target'), account = saveSnapshot(target, collection());
+  const notes = path.join(account.directory, 'NOTES.md'); fs.writeFileSync(notes, 'Local experiment decisions.');
+  fs.mkdirSync(path.join(account.directory, 'memory'), { mode: 0o700 });
+  const legacy = { id: 'legacy', verdict: 'winner', title: 'Unscoped claim', summary: 'Do not promote or export.' };
+  const economy = { aov: 99, scope: { ad_account_id: 'act_123', currency: 'USD' } };
+  fs.writeFileSync(path.join(account.directory, 'memory/ads-memory.json'), JSON.stringify({ version: 1, entries: [legacy], unit_economics: economy }));
+  const syncBefore = fs.readFileSync(path.join(account.directory, 'sync.json'), 'utf8');
+  const imported = importLearning(target, 'act_123', exported.output);
+  assert.equal(imported.added, 4); assert.equal(imported.authenticated_read_observed, false);
+  assert.equal(importLearning(target, 'act_123', exported.output).added, 0);
+  const memory = read(path.join(account.directory, 'memory/ads-memory.json'));
+  assert.deepEqual(memory.entries[0], legacy); assert.deepEqual(memory.unit_economics, economy);
+  assert.equal(listLearning(target, 'act_123').unscoped_entries, 1);
+  assert.equal(fs.readFileSync(notes, 'utf8'), 'Local experiment decisions.');
+  assert.equal(fs.readFileSync(path.join(account.directory, 'sync.json'), 'utf8'), syncBefore);
+  assert.equal(fs.existsSync(path.join(account.directory, 'history.json')), false);
+  assert.match(fs.readFileSync(path.join(account.directory, 'memory/imports', `${imported.sha256}.md`), 'utf8'), /No authenticated Meta read/);
+  const again = exportLearning(target, 'act_123', path.join(transport, 'again.json'));
+  assert.deepEqual(read(again.output), read(exported.output));
+  const observation = listLearning(target, 'act_123').entries[0];
+  assert.equal(followup(target, observation, 'hypothesis', { prediction: 'A falsifiable direction.', alternatives: 'Auction conditions.', falsification: 'No primary-metric change.' }).added, true);
+  assert.throws(() => exportLearning(root, 'act_123', exported.output), /EEXIST/);
+  assert.throws(() => exportLearning(root, 'act_123', path.join(root, 'forbidden.json')), /outside/);
+  fs.chmodSync(transport, 0o755);
+  assert.throws(() => exportLearning(root, 'act_123', path.join(transport, 'public.json')), /private/);
+  for (const invalidBM of [null, false, 0, '', [], {}, { schema_version: 1, id: null }]) {
+    fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify(invalidBM));
+    assert.throws(() => listLearning(root, 'act_123'), /BM identity/);
+    assert.throws(() => importLearning(root, 'act_123', exported.output), /BM identity/);
+    assert.throws(() => exportLearning(root, 'act_123', path.join(transport, 'invalid-bm.json')), /BM identity/);
+    assert.equal(fs.existsSync(path.join(transport, 'invalid-bm.json')), false);
+  }
+});
+
+test('portable learning rejects tamper, conflicts, cross-account/BM scope and symlinks before memory writes', t => {
+  const { temporary, root } = fixture(t); learnedHistory(root);
+  const transport = path.join(temporary, 'transport'); fs.mkdirSync(transport, { mode: 0o700 });
+  const output = exportLearning(root, 'act_123', path.join(transport, 'learning.json')).output;
+  const original = read(output), target = path.join(temporary, 'target'), saved = saveSnapshot(target, collection());
+  const input = path.join(transport, 'modified.json');
+  for (const mutate of [b => { b.scope.bm_id = '999'; }, b => { b.scope.ad_account_id = 'act_999'; }, b => { b.evidence[0].collection.insights[0].rows[0].spend = '999'; }, b => { b.entries[0].title = 'Tampered claim'; }, b => { b.evidence.push(b.evidence[0]); }, b => { b.evidence[0].collection.extra_unhashed_data = 'Not covered by the snapshot contract'; }, b => { b.operational_state = {}; }, b => { b.evidence[0].operator_notes = 'Unrelated operator material'; }]) {
+    const broken = structuredClone(original); mutate(broken); fs.writeFileSync(input, JSON.stringify(broken));
+    assert.throws(() => importLearning(target, 'act_123', input));
+    assert.equal(fs.existsSync(path.join(saved.directory, 'memory/ads-memory.json')), false);
+    assert.equal(fs.existsSync(path.join(saved.directory, 'memory/imports')), false, 'reject before storing unvalidated bundle artifacts');
+  }
+  fs.symlinkSync(output, path.join(transport, 'linked.json'));
+  assert.throws(() => importLearning(target, 'act_123', path.join(transport, 'linked.json')), /symlink/);
+  importLearning(target, 'act_123', output);
+  const memoryFile = path.join(saved.directory, 'memory/ads-memory.json'), memory = read(memoryFile);
+  memory.entries[0].summary = 'Local conflicting edit; never discard it.'; fs.writeFileSync(memoryFile, JSON.stringify(memory));
+  const before = fs.readFileSync(memoryFile, 'utf8');
+  assert.throws(() => importLearning(target, 'act_123', output), /conflict/);
+  assert.equal(fs.readFileSync(memoryFile, 'utf8'), before);
+});
+
+test('local account listing is read-only and empty for an absent root while existing corrupt or linked roots fail', t => {
+  const { temporary, root } = fixture(t);
+  assert.deepEqual(listLocalAccounts(root), []); assert.equal(fs.existsSync(root), false);
+  assert.deepEqual(listLocalAccounts(path.join(temporary, 'missing-parent/reports')), []);
+  assert.equal(fs.existsSync(path.join(temporary, 'missing-parent')), false);
+  fs.mkdirSync(root); fs.writeFileSync(path.join(root, 'accounts.json'), '{broken');
+  assert.throws(() => listLocalAccounts(root), /invalid JSON/);
+  const linked = path.join(temporary, 'linked-root'); fs.symlinkSync(root, linked);
+  assert.throws(() => listLocalAccounts(linked), /symlink/);
+  assert.throws(() => listLocalAccounts(path.join(linked, 'missing-child')), /symlink/);
+  assert.equal(fs.readFileSync(path.join(root, 'accounts.json'), 'utf8'), '{broken');
+});
+
+test('verified IDs keep repeated names separate and renames preserve folders and notes', t => {
+  const { root } = fixture(t);
+  const first = saveSnapshot(root, collection());
+  fs.writeFileSync(path.join(first.directory, 'NOTES.md'), 'Keep these operator decisions.\n');
+  const renamed = collection('123', 'Renamed account'); renamed.source.finished_at = '2026-10-01T00:01:00Z';
+  const next = saveSnapshot(root, renamed);
+  const other = saveSnapshot(root, collection('456'));
+  assert.equal(first.directory, next.directory);
+  assert.notEqual(first.directory, other.directory);
+  assert.equal(fs.readFileSync(path.join(first.directory, 'NOTES.md'), 'utf8'), 'Keep these operator decisions.\n');
+  assert.match(fs.readFileSync(path.join(first.directory, 'ACCOUNT.md'), 'utf8'), /Renamed account/);
+  assert.equal(listLocalAccounts(root).find(item => item.id === 'act_123').name, 'Renamed account');
+  for (const name of ['brand.json', '.meta-state.json', '.git', 'campaigns']) assert.equal(fs.existsSync(path.join(first.directory, name)), false);
+  assert.equal(fs.statSync(root).mode & 0o077, 0);
+  assert.equal(fs.statSync(path.join(root, 'accounts.json')).mode & 0o077, 0);
+});
+
+test('malformed, conflicting and escaping registries stop without overwriting files', t => {
+  const { root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const registryPath = path.join(root, 'accounts.json'); const original = fs.readFileSync(registryPath, 'utf8');
+  for (const mutation of [
+    value => { value.accounts.act_123.directory = '../escape'; },
+    value => { value.accounts.act_123.id = 'act_999'; },
+    value => { value.accounts.act_456 = { ...value.accounts.act_123, id: 'act_456', account_id: '456' }; },
+    value => { value.accounts['../act_123'] = value.accounts.act_123; },
+  ]) {
+    const value = JSON.parse(original); mutation(value); const bad = JSON.stringify(value); fs.writeFileSync(registryPath, bad);
+    assert.throws(() => saveSnapshot(root, collection())); assert.equal(fs.readFileSync(registryPath, 'utf8'), bad);
+  }
+  fs.writeFileSync(registryPath, '{broken'); assert.throws(() => listLocalAccounts(root), /invalid JSON/);
+  fs.writeFileSync(registryPath, original);
+  const account = read(path.join(saved.directory, 'account.json')); account.id = 'act_456'; fs.writeFileSync(path.join(saved.directory, 'account.json'), JSON.stringify(account));
+  assert.throws(() => saveSnapshot(root, collection()), /saved account identity mismatch/);
+});
+
+test('symlinks and unreconciled locks cannot redirect workspace publication', t => {
+  const { temporary, root } = fixture(t); ensureRoot(root);
+  const outside = path.join(temporary, 'outside'); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, path.join(root, 'act_123--example-account'));
+  assert.throws(() => saveSnapshot(root, collection()), /symlink/);
+  fs.unlinkSync(path.join(root, 'act_123--example-account'));
+  fs.writeFileSync(path.join(root, '.registry.lock'), '{}');
+  assert.throws(() => saveSnapshot(root, collection()), /lock requires reconciliation/);
+  fs.unlinkSync(path.join(root, '.registry.lock'));
+  const saved = saveSnapshot(root, collection());
+  fs.symlinkSync(outside, path.join(saved.directory, 'reports'));
+  assert.throws(() => renderReport(root, 'act_123'), /symlink/);
+  assert.deepEqual(fs.readdirSync(outside), []);
+});
+
+test('existing public root becomes private through its verified directory descriptor', t => {
+  const { temporary, root } = fixture(t); fs.mkdirSync(root, { mode: 0o755 }); fs.chmodSync(root, 0o755);
+  ensureRoot(root); assert.equal(fs.statSync(root).mode & 0o777, 0o700);
+  const outside = path.join(temporary, 'public'); fs.mkdirSync(outside, { mode: 0o755 }); fs.chmodSync(outside, 0o755);
+  const linked = path.join(temporary, 'linked-root'); fs.symlinkSync(outside, linked);
+  assert.throws(() => ensureRoot(linked), /symlink/); assert.equal(fs.statSync(outside).mode & 0o777, 0o755);
+});
+
+test('collection trust boundary rejects identity, scope, duplicate grain and resolved-parent conflicts', () => {
+  for (const mutation of [
+    value => { value.schema_version = 2; },
+    value => { value.account.account_id = '999'; },
+    value => { value.resources.ads.rows[0].account_id = '999'; },
+    value => { delete value.resources.ads.rows[0].account_id; },
+    value => { delete value.resources.adsets.rows[0].campaign_id; },
+    value => { delete value.resources.ads.rows[0].adset_id; },
+    value => { value.insights[0].query.until = '2026-09-29'; },
+    value => { value.insights[0].rows.push({ ...value.insights[0].rows[0] }); },
+    value => { value.resources.ads.rows[0].campaign_id = '99'; },
+    value => { value.insights[0].rows[0].adset_id = '99'; },
+    value => { value.resources.ads.pagination_exhausted = false; },
+    value => { value.scope.levels = ['campaign']; value.insights[0].query.level = 'campaign'; },
+    value => { value.scope.levels = ['account']; value.insights[0].query.level = 'account'; },
+    value => { value.insights[0].required = false; value.insights[0].coverage = { status: 'unavailable', pagination_exhausted: false }; value.insights[0].rows = []; },
+  ]) { const value = collection(); mutation(value); assert.throws(() => validateCollection(value)); }
+  assert.equal(validateCollection(collection()).valid, true);
+});
+
+test('snapshot credentials are redacted while destination variants and provenance survive', t => {
+  const { root } = fixture(t); const value = collection();
+  value.resources.creatives.rows[0].access_token = 'fixture-secret-never-persist';
+  value.resources.creatives.rows[0].image_url = 'https://cdn.example.test/photo.jpg?X-Amz-Signature=fixture-secret-never-persist&X-Goog-Signature=fixture-secret-never-persist';
+  value.resources.creatives.rows[0].object_story_spec.link_data.link = 'https://name:fixture-secret-never-persist@example.test/product?variant=blue&access_token=fixture-secret-never-persist';
+  const saved = saveSnapshot(root, value); const report = renderReport(root, 'act_123');
+  const creativeBytes = fs.readFileSync(path.join(saved.snapshot_path, 'creatives.json'), 'utf8');
+  assert.doesNotMatch(creativeBytes, /fixture-secret-never-persist/); assert.match(creativeBytes, /REDACTED/);
+  const web = read(path.join(saved.directory, 'web/index.json'));
+  assert.match(web.destinations[0].original_tagged_url, /variant=blue/);
+  assert.equal(web.destinations[0].capture, null);
+  assert.equal(read(path.join(saved.directory, 'media/index.json')).remote_references[0].downloaded, false);
+  const metadata = read(report.metadata_path); assert.equal(metadata.economics, null);
+  assert.equal(metadata.media_index_hash, sha(fs.readFileSync(path.join(report.report_directory, 'inputs/media-index.json'))));
+});
+
+test('destination and media metadata retain native references without fabricating downloads or host matches', t => {
+  const { root } = fixture(t); const value = collection();
+  value.resources.creatives.rows[0].image_hash = 'fixture-image-hash'; value.resources.creatives.rows[0].video_id = '555';
+  value.resources.creatives.rows[0].object_story_spec.link_data = { link: 'https://notwhatsapp.com/product', call_to_action: { value: { lead_gen_form_id: '666', app_link: 'sampleapp://item/7?access_token=fixture-hidden' } } };
+  const saved = saveSnapshot(root, value); const web = read(path.join(saved.directory, 'web/index.json')); const media = read(path.join(saved.directory, 'media/index.json'));
+  assert.equal(web.destinations.find(item => item.domain === 'notwhatsapp.com').destination_type, 'website');
+  assert.equal(web.destinations.find(item => item.native_kind === 'lead_gen_form_id').native_reference, '666');
+  assert.equal(web.destinations.find(item => item.native_kind === 'app_link').destination_type, 'deep_link');
+  assert.doesNotMatch(JSON.stringify(web), /fixture-hidden/);
+  assert.ok(media.remote_references.some(item => item.reference_type === 'video_id' && item.reference === '555' && item.downloaded === false));
+});
+
+test('reference indexes deduplicate within and across snapshots and stay byte-stable on republication', t => {
+  const { root } = fixture(t); const value = collection();
+  const creative = value.resources.creatives.rows[0];
+  creative.image_hash = 'fixture-hash';
+  creative.asset_feed_spec = { images: [{ hash: 'fixture-hash' }, { hash: 'fixture-hash' }] };
+  creative.object_story_spec.link_data = { link: 'https://example.test/p', child_attachments: [{ link: 'https://example.test/p' }] };
+  const saved = saveSnapshot(root, value);
+  const mediaPath = path.join(saved.directory, 'media/index.json'), webPath = path.join(saved.directory, 'web/index.json');
+  const media = read(mediaPath).remote_references, web = read(webPath).destinations;
+  const keys = list => list.map(item => JSON.stringify(item));
+  assert.equal(new Set(keys(media)).size, media.length); assert.equal(new Set(keys(web)).size, web.length);
+  assert.equal(media.filter(item => item.reference === 'fixture-hash' && item.field === 'creative.image_hash').length, 1);
+  const before = [fs.readFileSync(mediaPath), fs.readFileSync(webPath)];
+  saveSnapshot(root, value);
+  assert.deepEqual([fs.readFileSync(mediaPath), fs.readFileSync(webPath)], before);
+});
+
+test('spreadsheet-formula names are exported as text while measured zero stays numeric', t => {
+  const { root } = fixture(t); const value = collection();
+  const dangerous = ['=1+1', ' +CMD()', '\t@SUM(A1:A2)', '\r\n-1+2'];
+  value.resources.ads.rows = dangerous.map((name, i) => ({ id: String(i + 10), account_id: '123', name, campaign_id: '1', adset_id: '2' }));
+  value.insights[0].rows = [{ account_id: '123', ad_id: '10', campaign_id: '1', adset_id: '2', spend: '0', impressions: '0', outbound_clicks: [{ action_type: 'outbound_click', value: '0' }] }];
+  saveSnapshot(root, value); const report = renderReport(root, 'act_123');
+  const bytes = fs.readFileSync(path.join(report.report_directory, 'ads.csv'), 'utf8');
+  for (const name of dangerous) assert.ok(bytes.includes(`'${name}`));
+  assert.match(bytes, /,0,0,0,/); assert.doesNotMatch(bytes, /,'0,/);
+});
+
+test('imported collections expose local import provenance instead of implying an authenticated read', t => {
+  const { root } = fixture(t); const value = collection();
+  value.source.kind = 'official-python-sdk';
+  value.import_context = { kind: 'selected_local_json', authenticated_read_observed: false };
+  const saved = saveSnapshot(root, value); const report = renderReport(root, 'act_123');
+  assert.match(fs.readFileSync(report.report_path, 'utf8'), /Imported collection; no authenticated provider read observed on this device/);
+  assert.equal(read(report.metadata_path).import_context.kind, 'selected_local_json');
+  assert.equal(read(path.join(saved.snapshot_path, 'manifest.json')).source.import_context.authenticated_read_observed, false);
+});
+
+test('separate query views include zero-row inventory and unresolved history without hierarchy double counting', t => {
+  const { root } = fixture(t); const value = collection();
+  value.scope.levels.push('campaign');
+  value.insights[0].rows.push({ account_id: '123', ad_id: '99', campaign_id: '98', adset_id: '97', spend: '0', impressions: '0' });
+  value.insights.push({ ...structuredClone(value.insights[0]), query: { ...value.insights[0].query, level: 'campaign' }, rows: [{ account_id: '123', campaign_id: '1', spend: '10', impressions: '100', outbound_clicks: [{ action_type: 'outbound_click', value: '0' }] }] });
+  const saved = saveSnapshot(root, value); const report = renderReport(root, 'act_123');
+  const markdown = fs.readFileSync(report.report_path, 'utf8'), ads = fs.readFileSync(path.join(report.report_directory, 'ads.csv'), 'utf8');
+  assert.match(ads, /No spend row/); assert.match(ads, /no_insights_row/); assert.match(ads, /unresolved_historical/);
+  assert.match(markdown, /outbound CPC: unavailable/); assert.match(markdown, /outbound clicks: unavailable/);
+  assert.doesNotMatch(markdown, /Spend: 20/); assert.match(markdown, /No profit, causal or winner verdict is inferred/);
+  assert.equal(read(path.join(saved.snapshot_path, 'insights.json')).length, 2);
+});
+
+test('query IDs normalize field order, preserve distinct fields and reject missing breakdown grain', t => {
+  const { root } = fixture(t); const first = saveSnapshot(root, collection());
+  const reordered = collection(); reordered.insights[0].query.fields.reverse();
+  const second = saveSnapshot(root, reordered); assert.equal(first.scope_key, second.scope_key);
+  const otherFields = collection(); otherFields.insights[0].query.fields.push('reach');
+  const third = saveSnapshot(root, otherFields); assert.notEqual(first.scope_key, third.scope_key);
+  const broken = collection(); broken.scope.breakdowns = ['age']; broken.insights[0].query.breakdowns = ['age'];
+  assert.throws(() => validateCollection(broken), /missing returned breakdown/);
+  broken.insights[0].rows[0].age = '25-34';
+  broken.insights[0].rows.push({ ...broken.insights[0].rows[0], age: '35-44' });
+  assert.equal(validateCollection(broken).valid, true);
+});
+
+test('overlapping date buckets withhold totals rather than summing repeated measurement', t => {
+  const { root } = fixture(t); const value = collection(); value.insights[0].query.time_increment = 1;
+  value.insights[0].rows[0].date_start = '2026-09-01'; value.insights[0].rows[0].date_stop = '2026-09-02';
+  value.insights[0].rows.push({ ...value.insights[0].rows[0], date_start: '2026-09-02', date_stop: '2026-09-03' });
+  saveSnapshot(root, value); const report = renderReport(root, 'act_123');
+  assert.match(fs.readFileSync(report.report_path, 'utf8'), /Overlapping date buckets; totals withheld/);
+});
+
+test('partial and failed attempts retain complete snapshots and current report pointers for the same scope', t => {
+  const { root } = fixture(t); const complete = saveSnapshot(root, collection()); const original = renderReport(root, 'act_123');
+  const partial = collection(); partial.source.finished_at = '2026-10-01T00:02:00Z'; partial.resources.creatives.status = 'partial'; partial.resources.creatives.pagination_exhausted = false; partial.resources.creatives.errors = ['permission unavailable'];
+  const attempted = saveSnapshot(root, partial); assert.equal(attempted.status, 'partial');
+  const sync = read(path.join(complete.directory, 'sync.json')).scopes[complete.scope_key];
+  assert.equal(sync.last_complete_success.snapshot_id, complete.snapshot_id); assert.equal(sync.current_report.revision_id, original.revision_id);
+  const fallback = renderReport(root, 'act_123'); assert.equal(fallback.snapshot_id, complete.snapshot_id);
+  assert.match(fs.readFileSync(fallback.report_path, 'utf8'), /Historical\/stale selection/);
+  const explicit = renderReport(root, 'act_123', { snapshotId: attempted.snapshot_id }); assert.equal(explicit.status, 'partial');
+  assert.equal(read(path.join(complete.directory, 'sync.json')).scopes[complete.scope_key].current_report.revision_id, fallback.revision_id);
+  recordFailure(root, 'act_123', collection().scope, 'offline transport failure access_token=fixture-hidden');
+  const failed = read(path.join(complete.directory, 'sync.json')).scopes[complete.scope_key];
+  assert.equal(failed.latest_attempt.status, 'failed'); assert.equal(failed.last_complete_success.snapshot_id, complete.snapshot_id);
+  assert.doesNotMatch(JSON.stringify(failed), /fixture-hidden/);
+  assert.equal(renderReport(root, 'act_123').snapshot_id, complete.snapshot_id);
+});
+
+test('a failed new period cannot silently show a complete report from a different scope', t => {
+  const { root } = fixture(t); const saved = saveSnapshot(root, collection()); renderReport(root, 'act_123');
+  const next = { ...collection().scope, since: '2026-10-01', until: '2026-10-15' };
+  const failed = recordFailure(root, 'act_123', next, 'offline failure'); assert.equal(failed.matched_scope, false);
+  assert.throws(() => renderReport(root, 'act_123'), /no valid collection scope/);
+  assert.equal(renderReport(root, 'act_123', { scopeKey: saved.scope_key }).snapshot_id, saved.snapshot_id);
+  assert.throws(() => recordFailure(root, 'act_999', next, 'failure'), /not registered/);
+  assert.equal(listLocalAccounts(root).length, 1);
+});
+
+test('all-unavailable collections are retained as failed snapshots and require explicit report selection', t => {
+  const { root } = fixture(t); const value = collection();
+  for (const item of Object.values(value.resources)) Object.assign(item, { status: 'unavailable', pagination_exhausted: false, rows: [], errors: ['offline denied'] });
+  Object.assign(value.insights[0], { coverage: { status: 'unavailable', pagination_exhausted: false }, rows: [], errors: ['offline denied'] });
+  const saved = saveSnapshot(root, value); assert.equal(saved.status, 'failed');
+  assert.throws(() => renderReport(root, 'act_123'), /no complete success/);
+  assert.equal(renderReport(root, 'act_123', { snapshotId: saved.snapshot_id }).status, 'failed');
+});
+
+test('snapshot and report revisions are immutable, bind enrichment bytes, and detect corruption', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection()); const first = renderReport(root, 'act_123');
+  const original = fs.readFileSync(first.report_path, 'utf8');
+  assert.equal(renderReport(root, 'act_123').revision_id, first.revision_id);
+  const source = path.join(temporary, 'new.png'); fs.writeFileSync(source, 'local selected image'); importMedia(root, 'act_123', source);
+  const second = renderReport(root, 'act_123'); assert.notEqual(second.revision_id, first.revision_id);
+  assert.equal(fs.readFileSync(first.report_path, 'utf8'), original);
+  assert.equal(read(path.join(first.report_directory, 'inputs/media-index.json')).assets.length, 0);
+  assert.equal(read(path.join(second.report_directory, 'inputs/media-index.json')).assets.length, 1);
+  const metadata = read(second.metadata_path); fs.writeFileSync(second.metadata_path, JSON.stringify({ ...metadata, files: {} }));
+  assert.throws(() => renderReport(root, 'act_123'), /immutable report metadata conflict/);
+  fs.writeFileSync(second.metadata_path, JSON.stringify(metadata));
+  fs.appendFileSync(path.join(saved.snapshot_path, 'ads.json'), '\n');
+  assert.throws(() => renderReport(root, 'act_123'), /snapshot file hash mismatch/);
+});
+
+test('media copy deduplicates bytes while preserving each source and operation provenance', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const a = path.join(temporary, 'photo.png'), b = path.join(temporary, 'another.png'); fs.writeFileSync(a, 'image bytes'); fs.writeFileSync(b, 'image bytes');
+  const first = importMedia(root, 'act_123', a), repeated = importMedia(root, 'act_123', a), other = importMedia(root, 'act_123', b);
+  assert.equal(first.status, 'complete'); assert.equal(first.operation_id, repeated.operation_id); assert.notEqual(first.operation_id, other.operation_id);
+  assert.equal(first.destination, other.destination); assert.equal(fs.readFileSync(a, 'utf8'), 'image bytes');
+  const media = read(path.join(saved.directory, 'media/index.json')); assert.equal(media.assets.length, 1); assert.equal(media.imports.length, 2);
+  fs.writeFileSync(b, 'different image bytes'); const changed = importMedia(root, 'act_123', b); assert.notEqual(changed.destination, first.destination);
+  assert.equal(read(path.join(saved.directory, 'media/index.json')).assets.length, 2);
+});
+
+test('media move uses a verified claim, retains a replacement at the original pathname, and is idempotent', t => {
+  const { temporary, root } = fixture(t); saveSnapshot(root, collection());
+  const source = path.join(temporary, 'selected.mp4'); fs.writeFileSync(source, 'selected video bytes');
+  const rename = fs.renameSync;
+  fs.renameSync = function (from, to) { const result = rename(from, to); if (from === source) fs.writeFileSync(source, 'new replacement must remain'); return result; };
+  let moved; try { moved = importMedia(root, 'act_123', source, { move: true }); } finally { fs.renameSync = rename; }
+  assert.equal(moved.status, 'complete'); assert.equal(fs.readFileSync(source, 'utf8'), 'new replacement must remain');
+  assert.equal(fs.readFileSync(moved.destination_path, 'utf8'), 'selected video bytes'); assert.equal(fs.existsSync(moved.claim), false);
+  const secondSource = path.join(temporary, 'other.mp4'); fs.writeFileSync(secondSource, 'other video bytes');
+  const second = importMedia(root, 'act_123', secondSource, { move: true }); assert.equal(fs.existsSync(secondSource), false);
+  assert.equal(importMedia(root, 'act_123', secondSource, { move: true }).operation_id, second.operation_id);
+});
+
+test('same-file and hardlink imports never delete an existing managed asset', t => {
+  const { temporary, root } = fixture(t); saveSnapshot(root, collection());
+  const source = path.join(temporary, 'photo.png'); fs.writeFileSync(source, 'selected image'); const imported = importMedia(root, 'act_123', source);
+  const same = importMedia(root, 'act_123', imported.destination_path, { move: true }); assert.equal(same.already_imported, true);
+  const linked = path.join(temporary, 'hardlink.png'); fs.linkSync(imported.destination_path, linked);
+  const hardlink = importMedia(root, 'act_123', linked, { move: true }); assert.equal(hardlink.already_imported, true);
+  assert.equal(fs.existsSync(linked), true); assert.equal(fs.existsSync(imported.destination_path), true);
+});
+
+test('move recovery after deletion-before-completion verifies the destination and preserves replacement files', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const source = path.join(temporary, 'video.mp4'); fs.writeFileSync(source, 'video');
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = function (target) { const result = unlink(target); if (target.includes('.dotads-claim-') && path.basename(target) === 'source') { fs.writeFileSync(source, 'replacement'); throw Object.assign(new Error('offline injected cleanup interruption'), { code: 'EIO' }); } return result; };
+  let interrupted; try { interrupted = importMedia(root, 'act_123', source, { move: true }); } finally { fs.unlinkSync = unlink; }
+  assert.equal(interrupted.status, 'source_cleanup_pending');
+  const resumed = importMedia(root, 'act_123', source, { move: true }); assert.equal(resumed.status, 'complete');
+  assert.equal(fs.readFileSync(source, 'utf8'), 'replacement'); assert.equal(fs.readFileSync(resumed.destination_path, 'utf8'), 'video');
+  assert.equal(read(path.join(saved.directory, 'media/index.json')).imports.length, 1);
+});
+
+test('source mutation and destination conflicts preserve source bytes and expose recovery state', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const source = path.join(temporary, 'moving.png'); fs.writeFileSync(source, 'original image');
+  const copy = fs.copyFileSync;
+  fs.copyFileSync = function (from, to, flags) { const result = copy(from, to, flags); fs.appendFileSync(from, ' externally changed'); return result; };
+  try { assert.throws(() => importMedia(root, 'act_123', source, { move: true }), /changed during copy/); } finally { fs.copyFileSync = copy; }
+  const operation = read(path.join(saved.directory, 'media/index.json')).imports[0];
+  assert.equal(fs.existsSync(operation.claim), true); assert.match(fs.readFileSync(operation.claim, 'utf8'), /externally changed/);
+  assert.throws(() => importMedia(root, 'act_123', source, { move: true }), /changed/);
+  const other = path.join(temporary, 'conflict.png'); fs.writeFileSync(other, 'new image');
+  const destination = path.join(saved.directory, 'media/images', `${sha('new image')}.png`); fs.mkdirSync(path.dirname(destination), { recursive: true }); fs.writeFileSync(destination, 'unrelated target');
+  assert.throws(() => importMedia(root, 'act_123', other), /hash mismatch/); assert.equal(fs.readFileSync(other, 'utf8'), 'new image'); assert.equal(fs.readFileSync(destination, 'utf8'), 'unrelated target');
+});
+
+test('mismatched claim restoration cannot overwrite an original pathname recreated during recovery', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const source = path.join(temporary, 'selected.png'); fs.writeFileSync(source, 'selected original');
+  const rename = fs.renameSync, link = fs.linkSync;
+  fs.renameSync = function (from, to) { if (from === source) fs.writeFileSync(source, 'externally changed selection'); return rename(from, to); };
+  fs.linkSync = function (from, to) { if (to === source) fs.writeFileSync(source, 'recreated original pathname'); return link(from, to); };
+  try { assert.throws(() => importMedia(root, 'act_123', source, { move: true }), /source claim mismatch/); }
+  finally { fs.renameSync = rename; fs.linkSync = link; }
+  const operation = read(path.join(saved.directory, 'media/index.json')).imports[0];
+  assert.equal(operation.state, 'conflict'); assert.equal(fs.readFileSync(source, 'utf8'), 'recreated original pathname'); assert.equal(fs.readFileSync(operation.claim, 'utf8'), 'externally changed selection');
+});
+
+test('an existing claim directory is never adopted and default copy never resumes move cleanup', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection());
+  const source = path.join(temporary, 'copy.png'); fs.writeFileSync(source, 'selected original');
+  const mkdir = fs.mkdirSync;
+  fs.mkdirSync = function (target, options) { if (String(target).includes('.dotads-claim-')) { mkdir(target, options); throw Object.assign(new Error('preexisting directory'), { code: 'EEXIST' }); } return mkdir(target, options); };
+  try { assert.throws(() => importMedia(root, 'act_123', source, { move: true }), /requires reconciliation/); } finally { fs.mkdirSync = mkdir; }
+  assert.equal(fs.existsSync(source), true); assert.throws(() => importMedia(root, 'act_123', source, { move: true }), /requires reconciliation/);
+  const source2 = path.join(temporary, 'moving.png'); fs.writeFileSync(source2, 'multiply linked source'); fs.linkSync(source2, path.join(temporary, 'source2-hardlink.png'));
+  const pending = importMedia(root, 'act_123', source2, { move: true }); assert.equal(pending.status, 'source_cleanup_pending');
+  assert.throws(() => importMedia(root, 'act_123', source2), /source is missing/); assert.equal(fs.existsSync(pending.claim), true);
+  const mediaPath = path.join(saved.directory, 'media/index.json'), media = read(mediaPath); media.imports[1].account_id = 'act_999'; fs.writeFileSync(mediaPath, JSON.stringify(media));
+  assert.throws(() => importMedia(root, 'act_123', source2, { move: true }), /invalid media import journal/); assert.equal(fs.existsSync(pending.claim), true);
+});
+
+test('managed metadata, cross-account assets, symlink sources and corrupt indexes are refused before cleanup', t => {
+  const { temporary, root } = fixture(t); const a = saveSnapshot(root, collection()); const b = saveSnapshot(root, collection('456'));
+  const source = path.join(temporary, 'image.png'); fs.writeFileSync(source, 'image'); const imported = importMedia(root, 'act_123', source);
+  assert.throws(() => importMedia(root, 'act_456', imported.destination_path, { move: true }), /managed workspace files/);
+  assert.throws(() => importMedia(root, 'act_123', path.join(a.directory, 'account.json'), { move: true }), /managed workspace files/);
+  const link = path.join(temporary, 'link.png'); fs.symlinkSync(source, link); assert.throws(() => importMedia(root, 'act_123', link, { move: true }), /symlink/);
+  fs.writeFileSync(path.join(b.directory, 'media/index.json'), '{broken'); assert.throws(() => importMedia(root, 'act_456', source, { move: true }), /invalid JSON/);
+  assert.equal(fs.existsSync(source), true); assert.equal(fs.existsSync(imported.destination_path), true);
+});
+
+function operationalProject(temporary, name = 'operational') {
+  const source = path.join(temporary, name); fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'brand.json'), JSON.stringify({ ad_account_id: 'act_123', brand: 'Selected project', token_env: 'META_ACCESS_TOKEN' }));
+  fs.writeFileSync(path.join(source, '.meta-state.json'), JSON.stringify({ version: 1, ad_account_id: 'act_123', campaigns: { saved: { id: '1' } }, adsets: {}, ads: {}, creatives: {}, media_cache: {} }));
+  fs.mkdirSync(path.join(source, 'media')); fs.writeFileSync(path.join(source, 'media/image.png'), 'source media bytes');
+  fs.writeFileSync(path.join(source, 'NOTES.md'), 'Preserved project decisions.\n');
+  fs.writeFileSync(path.join(source, '.env'), 'PRIVATE_UNREAD_SENTINEL');
+  return source;
+}
+
+test('selected project adoption records a reviewed reference and leaves every source/state/media file authoritative', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection()); const source = operationalProject(temporary);
+  const beforeState = fs.readFileSync(path.join(source, '.meta-state.json'), 'utf8');
+  const readFile = fs.readFileSync, open = fs.openSync;
+  fs.readFileSync = function (target, ...args) { if (String(target).endsWith('/.env')) assert.fail('adoption must not read .env'); return readFile(target, ...args); };
+  fs.openSync = function (target, ...args) { if (String(target).endsWith('/.env')) assert.fail('adoption must not open .env'); return open(target, ...args); };
+  let planned, applied;
+  try { planned = planAdoption(root, 'act_123', source); applied = planAdoption(root, 'act_123', source, { apply: true }); }
+  finally { fs.readFileSync = readFile; fs.openSync = open; }
+  assert.equal(planned.status, 'planned'); assert.equal(applied.status, 'complete'); assert.equal(applied.action, 'reference_only');
+  assert.equal(fs.readFileSync(path.join(source, '.meta-state.json'), 'utf8'), beforeState);
+  assert.equal(fs.readFileSync(path.join(source, 'media/image.png'), 'utf8'), 'source media bytes');
+  assert.equal(fs.readFileSync(path.join(source, 'NOTES.md'), 'utf8'), 'Preserved project decisions.\n');
+  assert.equal(fs.existsSync(path.join(saved.directory, '.meta-state.json')), false);
+  assert.equal(read(path.join(saved.directory, 'media/index.json')).assets.length, 0);
+  const reference = read(path.join(saved.directory, 'operational-references.json')).references[0]; assert.equal(reference.source, source); assert.equal(reference.deployment_ownership, 'original_project');
+  assert.equal(planAdoption(root, 'act_123', source, { apply: true }).status, 'no_change');
+  assert.equal(planAdoption(root, 'act_123', saved.directory).status, 'no_change');
+});
+
+test('adoption requires a revised plan after source changes and refuses mixed ownership and symlinked assets', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection()); const source = operationalProject(temporary);
+  const planned = planAdoption(root, 'act_123', source); fs.appendFileSync(path.join(source, 'NOTES.md'), 'New decision.\n');
+  assert.throws(() => planAdoption(root, 'act_123', source, { apply: true }), /source changed or reviewed adoption plan is missing/);
+  const revised = planAdoption(root, 'act_123', source); assert.notEqual(planned.plan_id, revised.plan_id);
+  planAdoption(root, 'act_123', source, { apply: true });
+  const stateFile = path.join(source, '.meta-state.json'), original = fs.readFileSync(stateFile, 'utf8');
+  for (const mutation of [
+    value => { value.ad_account_id = 'act_999'; },
+    value => { delete value.ad_account_id; },
+    value => { value.identity = { ad_account_id: 'act_999' }; },
+    value => { value._meta = { identity: { account_id: '999' } }; },
+  ]) { const value = JSON.parse(original); mutation(value); fs.writeFileSync(stateFile, JSON.stringify(value)); assert.throws(() => planAdoption(root, 'act_123', source)); }
+  fs.writeFileSync(stateFile, original);
+  const outside = path.join(temporary, 'outside.png'); fs.writeFileSync(outside, 'unselected external media'); fs.symlinkSync(outside, path.join(source, 'media/linked.png'));
+  assert.throws(() => planAdoption(root, 'act_123', source), /symlink/);
+  assert.equal(read(path.join(saved.directory, 'operational-references.json')).references.length, 1);
+});
+
+test('adoption refuses conflicting account scopes in selected campaign and memory JSON before persisting references', t => {
+  const { temporary, root } = fixture(t); const saved = saveSnapshot(root, collection()); const source = operationalProject(temporary);
+  fs.mkdirSync(path.join(source, 'memory')); fs.mkdirSync(path.join(source, 'campaigns'));
+  const memory = path.join(source, 'memory/ads-memory.json'), campaign = path.join(source, 'campaigns/selected.json');
+  fs.writeFileSync(memory, JSON.stringify({ unit_economics: { scope: { ad_account_id: 'act_999', currency: 'USD' } } }));
+  assert.throws(() => planAdoption(root, 'act_123', source), /conflicting account ownership in memory\/ads-memory.json/);
+  assert.throws(() => planAdoption(root, 'act_123', source, { apply: true }), /conflicting account ownership/);
+  assert.equal(fs.existsSync(path.join(saved.directory, 'adoption')), false);
+  assert.equal(fs.existsSync(path.join(saved.directory, 'operational-references.json')), false);
+  fs.writeFileSync(memory, JSON.stringify({ observations: [{ scope: { ad_account_id: 'act_123' } }] }));
+  fs.writeFileSync(campaign, JSON.stringify({ campaign: { name: 'Selected draft' }, _meta: { identity: { account_id: '999' } } }));
+  assert.throws(() => planAdoption(root, 'act_123', source), /conflicting account ownership in campaigns\/selected.json/);
+  fs.writeFileSync(campaign, JSON.stringify({ campaign: { name: 'Selected draft' }, _meta: { identity: { account_id: '123' } } }));
+  const planned = planAdoption(root, 'act_123', source); assert.equal(planned.status, 'planned');
+  assert.equal(planAdoption(root, 'act_123', source, { apply: true }).status, 'complete');
+  fs.writeFileSync(memory, JSON.stringify({ observations: [{ scope: { ad_account_id: 'act_999' } }] }));
+  assert.throws(() => planAdoption(root, 'act_123', source, { apply: true }), /conflicting account ownership/);
+  assert.equal(read(path.join(saved.directory, 'operational-references.json')).references[0].plan_id, planned.plan_id);
+});
+
+test('explicit registration reuses an initialized legacy account folder without rewriting operational files', t => {
+  const { root } = fixture(t); ensureRoot(root); const source = operationalProject(root, 'act_123--old-name');
+  const paths = ['brand.json', '.meta-state.json', 'NOTES.md', 'media/image.png', '.env'];
+  const before = Object.fromEntries(paths.map(relative => [relative, fs.readFileSync(path.join(source, relative), 'utf8')]));
+  const account = collection('123', 'Remote renamed account').account;
+  const registered = registerExisting(root, account, source); assert.equal(registered.status, 'registered');
+  const saved = saveSnapshot(root, collection('123', 'Remote renamed account')); assert.equal(saved.directory, source);
+  assert.equal(registerExisting(root, account, source).status, 'no_change');
+  for (const relative of paths) assert.equal(fs.readFileSync(path.join(source, relative), 'utf8'), before[relative]);
+  assert.equal(listLocalAccounts(root)[0].directory, 'act_123--old-name');
+  assert.equal(read(path.join(source, 'registration.json')).deployment_ownership, 'same_original_directory');
+  assert.equal(fs.existsSync(path.join(root, 'act_123--remote-renamed-account')), false);
+});
+
+test('unregistered old-name and multiple account folders require explicit selection before allocation', t => {
+  const { root } = fixture(t); ensureRoot(root); const old = operationalProject(root, 'act_123--old-name');
+  assert.throws(() => saveSnapshot(root, collection('123', 'New remote name')), /explicitly selected existing directory/);
+  const another = operationalProject(root, 'act_123--another-name');
+  assert.throws(() => saveSnapshot(root, collection()), /explicitly selected existing directory/);
+  assert.equal(fs.existsSync(path.join(root, 'act_123--example-account')), false);
+  registerExisting(root, collection().account, old); assert.equal(saveSnapshot(root, collection()).directory, old);
+  assert.throws(() => registerExisting(root, collection().account, another), /different registered directory/);
+  assert.equal(fs.existsSync(path.join(another, 'account.json')), false);
+});
+
+test('legacy registration rejects external, mixed-account, linked and unknown generated input without replacing originals', t => {
+  const { temporary, root } = fixture(t); ensureRoot(root);
+  const outside = operationalProject(temporary); assert.throws(() => registerExisting(root, collection().account, outside), /relative workspace path/);
+  const source = operationalProject(root, 'act_123--legacy'), stateFile = path.join(source, '.meta-state.json'), state = fs.readFileSync(stateFile, 'utf8');
+  const wrong = JSON.parse(state); wrong._meta = { identity: { account_id: '999' } }; fs.writeFileSync(stateFile, JSON.stringify(wrong));
+  assert.throws(() => registerExisting(root, collection().account, source), /conflicting account ownership/);
+  fs.writeFileSync(stateFile, state); fs.mkdirSync(path.join(source, 'memory'));
+  const memory = path.join(source, 'memory/ads-memory.json'); fs.writeFileSync(memory, JSON.stringify({ unit_economics: { scope: { ad_account_id: 'act_999' } } }));
+  assert.throws(() => registerExisting(root, collection().account, source), /conflicting account ownership/);
+  fs.writeFileSync(memory, '{}'); fs.writeFileSync(path.join(source, 'sync.json'), '{unrecognized old report}');
+  assert.throws(() => registerExisting(root, collection().account, source), /generated reporting artifact/);
+  assert.equal(fs.readFileSync(path.join(source, 'sync.json'), 'utf8'), '{unrecognized old report}'); fs.unlinkSync(path.join(source, 'sync.json'));
+  fs.symlinkSync(path.join(outside, 'media/image.png'), path.join(source, 'media/linked.png'));
+  assert.throws(() => registerExisting(root, collection().account, source), /symlink/);
+  assert.equal(fs.existsSync(path.join(source, 'account.json')), false); assert.equal(listLocalAccounts(root).length, 0);
+  assert.equal(fs.readFileSync(stateFile, 'utf8'), state);
+});
+
+test('exact requested and required inventory field maps pin collection and failed-request scopes', t => {
+  const { root } = fixture(t); const value = collection();
+  value.scope.inventory_fields = { campaigns: ['id', 'account_id', 'name'] };
+  value.scope.required_inventory_fields = { campaigns: ['id', 'account_id'] };
+  const first = saveSnapshot(root, value);
+  const reordered = structuredClone(value); reordered.scope.inventory_fields.campaigns.reverse();
+  assert.equal(saveSnapshot(root, reordered).scope_key, first.scope_key);
+  const failed = recordFailure(root, 'act_123', value.scope, 'offline failure'); assert.equal(failed.scope_key, first.scope_key);
+  const changed = structuredClone(value); changed.scope.inventory_fields.campaigns.push('status');
+  assert.notEqual(saveSnapshot(root, changed).scope_key, first.scope_key);
+  const required = structuredClone(value); required.scope.required_inventory_fields.campaigns.push('name');
+  assert.notEqual(saveSnapshot(root, required).scope_key, first.scope_key);
+  const missing = structuredClone(required); delete missing.resources.campaigns.rows[0].name;
+  assert.throws(() => validateCollection(missing), /missing required inventory field: name/);
+  const wrongRequest = { ...value.scope, required_inventory_fields: { campaigns: ['id'] } };
+  assert.equal(recordFailure(root, 'act_123', wrongRequest, 'different required fields').matched_scope, false);
+  const invalid = structuredClone(value); invalid.scope.required_inventory_fields.campaigns.push('unknown_field');
+  assert.throws(() => validateCollection(invalid), /outside requested inventory fields/);
+});
+
+test('BM account workspaces use readable names, stable IDs and Markdown-only human reports', t => {
+  const { root } = fixture(t); ensureRoot(root);
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, id: '900' }));
+  ensureBMAssets(root);
+  const directory = prepareAccount(root, 'act_123', 'Example account');
+  assert.equal(path.basename(directory), 'Example account (act_123)');
+  assert.equal(prepareAccount(root, 'act_123', 'Renamed'), directory);
+  assert.throws(() => prepareAccount(root, 'act_456'), /explicit account name/);
+  assert.equal(saveSnapshot(root, collection()).directory, directory);
+  const report = renderReport(root, 'act_123');
+  for (const name of ['REPORT.md', 'campaigns.md', 'adsets.md', 'ads.md', 'insights.md']) assert.ok(fs.existsSync(path.join(report.report_directory, name)));
+  assert.equal(fs.readdirSync(report.report_directory).some(name => name.endsWith('.csv')), false);
+  assert.match(fs.readFileSync(path.join(report.report_directory, 'ads.md'), 'utf8'), /Measured/);
+  assert.match(fs.readFileSync(report.report_path, 'utf8'), /\[Ads\]\(ads.md\)/);
+  assert.equal(renderReport(root, 'act_123').revision_id, report.revision_id);
+  const unsafe = saveSnapshot(root, collection('789', '../Bad/Name\\n| <script>'));
+  assert.equal(path.dirname(unsafe.directory), root);
+  assert.equal(path.basename(unsafe.directory).includes('/'), false);
+  const orphan = path.join(root, 'Previous name (act_456)'); fs.mkdirSync(orphan);
+  assert.throws(() => prepareAccount(root, 'act_456', 'Changed name'), /unregistered account directories/);
+  assert.equal(fs.existsSync(path.join(root, 'Changed name (act_456)')), false);
+});
+
+test('shared BM assets deduplicate across accounts and temporary copies never move sources', t => {
+  const { temporary, root } = fixture(t); ensureRoot(root);
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, id: '900' }));
+  saveSnapshot(root, collection()); saveSnapshot(root, collection('456'));
+  const source = path.join(temporary, 'shared.jpg'); fs.writeFileSync(source, 'synthetic media bytes');
+  const first = importMedia(root, 'act_123', source, { shared: true });
+  const second = importMedia(root, 'act_456', source, { shared: true });
+  assert.equal(first.destination_path, second.destination_path);
+  assert.equal(path.dirname(first.destination_path), path.join(root, 'assets/images'));
+  assert.equal(read(path.join(root, 'assets/index.json')).assets.length, 1);
+  assert.ok(fs.existsSync(source));
+  const scratch = importMedia(root, 'act_456', source, { shared: true, temporary: true });
+  assert.equal(path.dirname(scratch.destination_path), path.join(root, 'assets/temporary/images'));
+  assert.ok(fs.existsSync(source));
+  assert.throws(() => importMedia(root, 'act_123', source, { shared: true, temporary: true, move: true }), /never a move/);
+  assert.throws(() => importMedia(root, 'act_123', source, { temporary: true }), /shared copy/);
+  assert.throws(() => importMedia(root, 'act_123', scratch.destination_path, { shared: true }), /managed workspace/);
+  const retained = renderReport(root, 'act_123');
+  assert.ok(fs.existsSync(first.destination_path)); assert.ok(fs.existsSync(scratch.destination_path));
+  assert.match(fs.readFileSync(retained.report_path, 'utf8'), /Shared BM assets/);
+  const indexPath = path.join(root, 'assets/index.json'), indexValue = read(indexPath);
+  indexValue.imports[0].account_id = 'act_999'; fs.writeFileSync(indexPath, JSON.stringify(indexValue));
+  assert.throws(() => importMedia(root, 'act_456', source, { shared: true }), /invalid media import journal/);
+});
+
+// --- TASK-194: e-commerce insight, CPAS cpas_v1, history supersede, offline refresh ---
+function commerceCollection(period = { since: '2026-09-01', until: '2026-09-30' }, { cpas = false, purchases = '4' } = {}) {
+  const payload = historyCollection(period);
+  payload.resources.campaigns.rows = [
+    { id: '1', account_id: '123', name: 'Sales prospecting', objective: 'OUTCOME_SALES', effective_status: 'ACTIVE', daily_budget: '50000' },
+    { id: '7', account_id: '123', name: 'Awareness', objective: 'OUTCOME_AWARENESS', effective_status: 'PAUSED' }];
+  payload.resources.adsets.rows = [
+    { id: '2', account_id: '123', campaign_id: '1', name: 'Broad', effective_status: 'ACTIVE', optimization_goal: 'OFFSITE_CONVERSIONS', promoted_object: { pixel_id: '55', custom_event_type: 'PURCHASE' } },
+    { id: '8', account_id: '123', campaign_id: '7', name: 'Reach', effective_status: 'PAUSED', optimization_goal: 'REACH' },
+    ...(cpas ? [{ id: '9', account_id: '123', campaign_id: '1', name: 'Catalog', effective_status: 'ACTIVE', optimization_goal: 'OFFSITE_CONVERSIONS', promoted_object: { product_catalog_id: '777', product_set_id: '888' } }] : [])];
+  payload.resources.ads.rows = [
+    { id: '3', account_id: '123', campaign_id: '1', adset_id: '2', name: 'Hook A', effective_status: 'ACTIVE', creative: { id: '4' } },
+    { id: '10', account_id: '123', campaign_id: '7', adset_id: '8', name: 'Brand video', effective_status: 'PAUSED' }];
+  payload.resources.creatives.rows = [{ id: '4', account_id: '123', product_set_id: cpas ? '888' : undefined }].map(row => Object.fromEntries(Object.entries(row).filter(([, v]) => v !== undefined)));
+  const actions = [{ action_type: 'landing_page_view', value: '40' }, { action_type: 'omni_landing_page_view', value: '42' },
+    { action_type: 'add_to_cart', value: '12' }, { action_type: 'offsite_conversion.fb_pixel_add_to_cart', value: '12' },
+    { action_type: 'initiate_checkout', value: '6' }, { action_type: 'omni_purchase', value: purchases }, { action_type: 'purchase', value: purchases },
+    { action_type: 'offsite_conversion.fb_pixel_purchase', value: purchases }, { action_type: 'link_click', value: '90' }];
+  const values = [{ action_type: 'omni_purchase', value: '800000' }, { action_type: 'purchase', value: '800000' }];
+  const row = (extra, metrics) => ({ account_id: '123', ...extra, ...metrics });
+  const segment = cpas ? {
+    catalog_segment_actions: [
+      { action_type: 'omni_view_content', value: '50' },
+      { action_type: 'app_custom_event.fb_mobile_content_view', value: '48' },
+      { action_type: 'offsite_conversion.fb_pixel_view_content', value: '2' },
+      { action_type: 'purchase', value: '3' },
+      { action_type: 'app_custom_event.fb_mobile_purchase', value: '3' },
+      { action_type: 'add_to_cart', value: '9' },
+      { action_type: 'app_custom_event.fb_mobile_add_to_cart', value: '8' },
+      { action_type: 'offsite_conversion.fb_pixel_add_to_cart', value: '1' }
+    ],
+    catalog_segment_value: [
+      { action_type: 'purchase', value: '450000' },
+      { action_type: 'app_custom_event.fb_mobile_purchase', value: '450000' }
+    ],
+    catalog_segment_value_omni_purchase_roas: [{ action_type: 'omni_purchase', value: '2.25' }]
+  } : {};
+  payload.insights = [
+    { level: 'account', rows: [row({}, { spend: '200000', impressions: '20000', reach: '8000', frequency: '2.5', outbound_clicks: [{ action_type: 'outbound_click', value: '80' }], actions, action_values: values, ...segment })] },
+    { level: 'campaign', rows: [
+      row({ campaign_id: '1' }, { spend: '180000', impressions: '15000', reach: '6000', frequency: '2.5', outbound_clicks: [{ action_type: 'outbound_click', value: '80' }], actions, action_values: values, ...segment }),
+      row({ campaign_id: '7' }, { spend: '20000', impressions: '5000', reach: '2000', frequency: '2.5' })] },
+    { level: 'adset', rows: [
+      row({ campaign_id: '1', adset_id: '2' }, { spend: '180000', impressions: '15000', reach: '3000', frequency: '5.0', outbound_clicks: [{ action_type: 'outbound_click', value: '80' }], actions, action_values: values }),
+      row({ campaign_id: '7', adset_id: '8' }, { spend: '20000', impressions: '5000', reach: '2000', frequency: '2.5' })] },
+    { level: 'ad', rows: [
+      row({ campaign_id: '1', adset_id: '2', ad_id: '3' }, { spend: '180000', impressions: '15000', reach: '3000', frequency: '5.0', outbound_clicks: [{ action_type: 'outbound_click', value: '80' }], actions, action_values: values }),
+      row({ campaign_id: '7', adset_id: '8', ad_id: '10' }, { spend: '20000', impressions: '5000', reach: '2000', frequency: '2.5' })] },
+  ].map(({ level, rows }) => ({ query: { account_id: '123', since: period.since, until: period.until, level, fields: ['spend', 'impressions', 'actions'], breakdowns: [], time_increment: 'all_days', attribution: {}, action_report_time: 'conversion' }, coverage: { status: 'complete', pagination_exhausted: true }, rows, errors: [] }));
+  payload.account.currency = 'IDR';
+  return payload;
+}
+
+test('commerce insight is deterministic, never sums purchase aliases and keeps partial click coverage honest', () => {
+  const insight = commerceInsight(commerceCollection());
+  assert.deepEqual(commerceInsight(commerceCollection()), insight, 'pure and deterministic');
+  const funnel = insight.funnel;
+  assert.equal(funnel.purchases.value, 4); assert.equal(funnel.purchases.source, 'omni_purchase');
+  assert.equal(funnel.purchase_value.value, 800000);
+  assert.equal(funnel.landing_page_views.value, 42); assert.equal(funnel.landing_page_views.source, 'omni_landing_page_view');
+  assert.equal(funnel.add_to_cart.value, 12); assert.equal(funnel.initiate_checkout.value, 6);
+  assert.equal(insight.ratios.roas, 4); assert.equal(insight.ratios.cost_per_purchase, 50000);
+  assert.equal(insight.ratios.add_to_cart_per_landing_page_view, 12 / 42);
+  assert.equal(insight.ratios.purchase_per_add_to_cart, 4 / 12);
+  const campaigns = insight.clicks.campaign;
+  assert.equal(campaigns.outbound_clicks_exact_sum, null, 'one row omitted outbound_clicks');
+  assert.equal(campaigns.observed_outbound_clicks_sum, 80); assert.equal(campaigns.rows_with_outbound_clicks, '1/2');
+  const top = insight.spend_concentration.campaign;
+  assert.equal(top[0].entity_id, '1'); assert.equal(top[0].spend_share_fraction, 0.9);
+  assert.equal(top[0].objective, 'OUTCOME_SALES'); assert.equal(top[0].purchases, 4);
+  assert.equal(insight.spend_concentration.adset[0].optimization_goal, 'OFFSITE_CONVERSIONS');
+  assert.equal(insight.spend_concentration.adset[0].promoted_object_kind, 'pixel_conversion');
+  assert.deepEqual(insight.frequency_watch.map(item => item.entity_id), ['2'], 'adset at frequency 5 is flagged as an observation');
+  assert.equal(insight.inventory.campaigns.by_effective_status.ACTIVE, 1);
+  assert.equal(insight.inventory.adsets.by_promoted_object_kind.pixel_conversion, 1);
+  assert.equal(insight.cpas.catalog_lineage.catalog_ids.length, 0);
+  assert.equal(insight.cpas.status, 'NOT_REQUESTED');
+  assert.match(insight.limits.join(' '), /not profit/i);
+});
+
+test('CPAS cpas_v1 metrics stay separate from ordinary purchases and lineage never changes snapshot hashes', t => {
+  const cpasPayload = commerceCollection(undefined, { cpas: true });
+  cpasPayload.resources.campaigns.rows[0].promoted_object = { product_catalog_id: '777', smart_pse_enabled: false };
+  cpasPayload.insights[0].rows[0].actions.push(
+    { action_type: 'app_custom_event.fb_mobile_content_view', value: '45' },
+    { action_type: 'app_custom_event.fb_mobile_add_to_cart', value: '15' },
+    { action_type: 'app_custom_event.fb_mobile_purchase', value: '4' },
+    { action_type: 'app_site_visit', value: '88' }
+  );
+  cpasPayload.insights[0].rows[0].action_values.push(
+    { action_type: 'app_custom_event.fb_mobile_purchase', value: '800000' }
+  );
+  const insight = commerceInsight(cpasPayload);
+  assert.deepEqual(insight.cpas.catalog_lineage.catalog_ids, ['777']);
+  assert.deepEqual(insight.cpas.catalog_lineage.product_set_ids, ['888']);
+  assert.equal(insight.cpas.catalog_lineage.classification, 'UNVERIFIED_SEGMENT', 'is_catalog_segment was not observed');
+  assert.equal(insight.cpas.segment_view_content, 50);
+  assert.equal(insight.cpas.segment_add_to_cart, 9);
+  assert.equal(insight.cpas.segment_purchases, 3); assert.equal(insight.cpas.segment_purchase_value, 450000);
+  assert.equal(insight.cpas.segment_cost_per_purchase, 200000 / 3);
+  assert.equal(insight.cpas.segment_average_order_value, 150000);
+  assert.equal(insight.cpas.segment_purchase_per_add_to_cart, 3 / 9);
+  assert.equal(insight.cpas.segment_omni_purchase_roas, 2.25);
+  assert.equal(insight.cpas.segment_in_app_content_views, 48);
+  assert.equal(insight.cpas.segment_in_app_adds_to_cart, 8);
+  assert.equal(insight.cpas.segment_in_app_purchases, 3);
+  assert.equal(insight.cpas.segment_in_app_purchase_value, 450000);
+  assert.equal(insight.cpas.segment_website_content_views, 2);
+  assert.equal(insight.cpas.segment_website_adds_to_cart, 1);
+  assert.equal(insight.cpas.segment_in_app_arrival_per_link_click, 48 / 90);
+  assert.equal(insight.spend_concentration.campaign[0].segment_purchases, 3);
+  assert.equal(insight.spend_concentration.campaign[0].segment_purchase_value, 450000);
+  assert.equal(insight.spend_concentration.campaign[0].segment_roas, 2.25);
+  assert.equal(insight.spend_concentration.campaign[0].segment_cost_per_purchase, 180000 / 3);
+  assert.equal(insight.cpas.in_app_content_views, 45);
+  assert.equal(insight.cpas.in_app_adds_to_cart, 15);
+  assert.equal(insight.cpas.in_app_purchases, 4);
+  assert.equal(insight.cpas.in_app_purchase_value, 800000);
+  assert.equal(insight.cpas.website_adds_to_cart, 12);
+  assert.equal(insight.cpas.website_purchases, 4);
+  assert.equal(insight.cpas.app_site_visits, 88);
+  assert.equal(insight.cpas.in_app_arrival_per_link_click, 45 / 90);
+  assert.equal(insight.funnel.purchases.value, 4, 'ordinary purchases are not replaced by segment values');
+  const { root } = fixture(t), payload = commerceCollection();
+  const saved = saveSnapshot(root, payload), before = read(path.join(saved.snapshot_path, 'manifest.json')).snapshot_hash;
+  commerceInsight(read(path.join(saved.snapshot_path, 'insights.json')) && commerceCollection());
+  assert.equal(read(path.join(saved.snapshot_path, 'manifest.json')).snapshot_hash, before);
+  const cpasSaved = saveSnapshot(root, cpasPayload);
+  const cpasReportMd = fs.readFileSync(renderReport(root, 'act_123', { snapshotId: cpasSaved.snapshot_id }).report_path, 'utf8');
+  assert.match(cpasReportMd, /Segment channel split \(catalog_segment_\*\)/);
+  assert.match(cpasReportMd, /CPAS segment concentration \(campaign\)/);
+});
+
+test('history learning carries commerce insight, supersedes partial windows, keeps parents and blocks resurrection on import', t => {
+  const { temporary, root } = fixture(t), plan = planHistory(commerceCollection().account, '2026-11-04T00:00:00Z');
+  const partialAttempts = plan.periods.map(period => {
+    const payload = commerceCollection(period); payload.insights[1].coverage = { status: 'partial', pagination_exhausted: false };
+    return { period: period.key, snapshot_id: saveSnapshot(root, payload).snapshot_id };
+  });
+  publishHistory(root, 'act_123', plan, partialAttempts);
+  const partialEntries = listLearning(root, 'act_123').entries;
+  assert.equal(partialEntries.length, 4);
+  assert.ok(partialEntries.every(entry => entry.history_context.analysis_eligibility === 'INCOMPLETE_EVIDENCE'));
+  const protectedParent = partialEntries.find(entry => entry.history_context.period === 'last_7d');
+  followup(root, protectedParent, 'hypothesis', { prediction: 'Direction.', alternatives: 'Auction.', falsification: 'No change.' });
+  const transport = path.join(temporary, 'transport'); fs.mkdirSync(transport, { mode: 0o700 });
+  const oldBundle = exportLearning(root, 'act_123', path.join(transport, 'old.json')).output;
+  const completeAttempts = plan.periods.map(period => ({ period: period.key, snapshot_id: saveSnapshot(root, commerceCollection(period, { purchases: '5' })).snapshot_id }));
+  const complete = publishHistory(root, 'act_123', plan, completeAttempts);
+  assert.equal(complete.learning.added, 4); assert.equal(complete.learning.superseded, 3, 'the last_7d parent is protected');
+  const listed = listLearning(root, 'act_123');
+  assert.equal(listed.evidence_integrity, 'VERIFIED_BYTES_NOT_ORIGIN');
+  const history = listed.entries.filter(entry => entry.category === 'history' && entry.stage === 'observation');
+  assert.equal(history.length, 5);
+  assert.equal(history.filter(entry => entry.history_context.analysis_eligibility === 'INCOMPLETE_EVIDENCE').length, 1);
+  assert.equal(history.find(entry => entry.history_context.period === 'last_30d' && entry.history_context.period_status === 'complete').metrics.commerce.funnel.purchases.value, 5);
+  const memory = read(path.join(path.dirname(complete.report_path), '../../../memory/ads-memory.json'));
+  assert.equal(memory.superseded_entries.length, 3);
+  assert.ok(memory.superseded_entries.every(item => item.superseded_by && item.reason === 'COMPLETE_WINDOW_AVAILABLE'));
+  assert.equal(publishHistory(root, 'act_123', plan, completeAttempts).learning.superseded, 0, 'idempotent');
+  const imported = importLearning(root, 'act_123', oldBundle);
+  assert.equal(imported.added, 0); assert.equal(imported.skipped_superseded, 3);
+  assert.equal(listLearning(root, 'act_123').entries.length, listed.entries.length);
+  const fresh = exportLearning(root, 'act_123', path.join(transport, 'fresh.json'));
+  assert.equal(read(fresh.output).entries.length, listed.entries.length);
+  const markdown = fs.readFileSync(path.join(path.dirname(complete.report_path), '../../../memory/MEMORY.md'), 'utf8');
+  assert.match(markdown, /Superseded history observations: 3/);
+  const historyMd = fs.readFileSync(complete.report_path, 'utf8');
+  assert.match(historyMd, /Purchases/); assert.match(historyMd, /ROAS/);
+  const report = renderReport(root, 'act_123', { snapshotId: completeAttempts[2].snapshot_id });
+  const reportMd = fs.readFileSync(report.report_path, 'utf8');
+  assert.match(reportMd, /Commerce funnel and diagnostics/); assert.match(reportMd, /Spend concentration/);
+  assert.match(reportMd, /rows with outbound clicks: 1\/2/);
+  assert.equal(read(report.metadata_path).renderer_version, 'dotads-markdown-csv/4');
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, key: 'test', id: '999', name: 'Test BM', slug: 'test-bm', token_env: 'META_ACCESS_TOKEN' }));
+  const bmReport = renderReport(root, 'act_123', { snapshotId: completeAttempts[2].snapshot_id });
+  assert.equal(read(bmReport.metadata_path).renderer_version, 'dotads-markdown/5');
+  assert.notEqual(bmReport.revision_id, report.revision_id);
+});
+
+test('offline learning refresh rebuilds observations from verified snapshots, dry-runs by default and never touches snapshots', t => {
+  const { root } = fixture(t), plan = planHistory(commerceCollection().account, '2026-11-04T00:00:00Z');
+  const attempts = plan.periods.map(period => ({ period: period.key, snapshot_id: saveSnapshot(root, commerceCollection(period)).snapshot_id }));
+  const history = publishHistory(root, 'act_123', plan, attempts), directory = path.resolve(path.dirname(history.report_path), '../../..');
+  const snapshotBytes = Object.fromEntries(fs.readdirSync(path.join(directory, 'data/snapshots')).flatMap(id => fs.readdirSync(path.join(directory, 'data/snapshots', id)).map(name => [`${id}/${name}`, sha(fs.readFileSync(path.join(directory, 'data/snapshots', id, name)))])));
+  const memoryFile = path.join(directory, 'memory/ads-memory.json'), memory = read(memoryFile);
+  memory.entries = memory.entries.filter(entry => entry.history_context?.period !== 'last_30d');
+  fs.writeFileSync(memoryFile, JSON.stringify(memory));
+  const dry = refreshLearning(root, 'act_123');
+  assert.equal(dry.applied, false); assert.equal(dry.would_add, 1);
+  assert.equal(read(memoryFile).entries.length, 3, 'dry run writes nothing');
+  const applied = refreshLearning(root, 'act_123', { apply: true });
+  assert.equal(applied.applied, true); assert.equal(applied.added, 1); assert.ok(fs.existsSync(applied.backup));
+  assert.equal(read(applied.backup).entries.length, 3);
+  assert.equal(listLearning(root, 'act_123').entries.length, 4);
+  assert.equal(refreshLearning(root, 'act_123', { apply: true }).added, 0, 'idempotent');
+  for (const [file, digest] of Object.entries(snapshotBytes)) assert.equal(sha(fs.readFileSync(path.join(directory, 'data/snapshots', file))), digest, `snapshot ${file} unchanged`);
+  const empty = fixture(t); saveSnapshot(empty.root, commerceCollection());
+  assert.throws(() => refreshLearning(empty.root, 'act_123'), /no complete or latest history/);
+});
+
+// --- TASK-194 review regressions ---
+test('commerce diagnostics require a whole-period grain and keep unavailable evidence explicit', t => {
+  const daily = commerceCollection(); const adEnvelope = daily.insights.find(item => item.query.level === 'ad');
+  adEnvelope.query.time_increment = 1;
+  adEnvelope.rows = [{ ...adEnvelope.rows[0], date_start: '2026-09-01', date_stop: '2026-09-15' }, { ...adEnvelope.rows[0], date_start: '2026-09-16', date_stop: '2026-09-30' }];
+  const insight = commerceInsight(daily);
+  assert.equal(insight.clicks.ad, null); assert.deepEqual(insight.spend_concentration.ad, []);
+  assert.match(insight.unavailable.ad, /whole-period/);
+  const withoutAdset = commerceCollection(); withoutAdset.insights = withoutAdset.insights.filter(item => item.query.level !== 'adset');
+  const missing = commerceInsight(withoutAdset);
+  assert.equal(missing.frequency_watch_status, 'UNAVAILABLE');
+  const noFrequency = commerceCollection(); for (const row of noFrequency.insights.find(item => item.query.level === 'adset').rows) delete row.frequency;
+  assert.equal(commerceInsight(noFrequency).frequency_watch_status, 'UNAVAILABLE');
+  assert.equal(commerceInsight(commerceCollection()).frequency_watch_status, 'OBSERVED');
+  const { root } = fixture(t); const value = collection(); value.insights[0].query.time_increment = 1;
+  value.insights[0].rows[0].date_start = '2026-09-01'; value.insights[0].rows[0].date_stop = '2026-09-02';
+  value.insights[0].rows[0].outbound_clicks = [{ action_type: 'outbound_click', value: '5' }];
+  value.insights[0].rows.push({ ...value.insights[0].rows[0], date_start: '2026-09-02', date_stop: '2026-09-03' });
+  saveSnapshot(root, value); const report = fs.readFileSync(renderReport(root, 'act_123').report_path, 'utf8');
+  assert.doesNotMatch(report, /exact sum 10/); assert.match(report, /Frequency watch unavailable/);
+});
+
+test('CPAS observation is detected from any of the five segment fields', () => {
+  for (const [field, key, type] of [['catalog_segment_value_website_purchase_roas', 'segment_website_purchase_roas', 'offsite_conversion.fb_pixel_purchase'], ['catalog_segment_value_mobile_purchase_roas', 'segment_mobile_purchase_roas', 'app_custom_event.fb_mobile_purchase']]) {
+    const payload = commerceCollection(); payload.insights[0].rows[0][field] = [{ action_type: type, value: '1.5' }];
+    const insight = commerceInsight(payload);
+    assert.equal(insight.cpas.status, 'OBSERVED', field); assert.equal(insight.cpas[key], 1.5);
+  }
+});
+
+test('supersede picks the latest collection instant and prefers the enriched representation of the same snapshot', t => {
+  const { root } = fixture(t), plan = planHistory(commerceCollection().account, '2026-11-04T00:00:00Z');
+  const first = plan.periods.map(period => { const p = commerceCollection(period); p.source.finished_at = '2026-10-01T00:00:10Z'; return { period: period.key, snapshot_id: saveSnapshot(root, p).snapshot_id }; });
+  publishHistory(root, 'act_123', plan, first);
+  const second = plan.periods.map(period => { const p = commerceCollection(period, { purchases: '6' }); p.source.finished_at = '2026-10-01T00:00:10.500Z'; return { period: period.key, snapshot_id: saveSnapshot(root, p).snapshot_id }; });
+  const result = publishHistory(root, 'act_123', plan, second);
+  assert.equal(result.learning.superseded, 4);
+  const active = listLearning(root, 'act_123').entries;
+  assert.ok(active.every(entry => entry.metrics.commerce.funnel.purchases.value === 6), 'the later instant wins despite string ordering');
+  const memoryFile = path.join(path.resolve(path.dirname(result.report_path), '../../..'), 'memory/ads-memory.json'), memory = read(memoryFile);
+  // Simulate a pre-TASK-194 memory: same snapshot, legacy representation without metrics.commerce.
+  memory.entries = memory.entries.map(entry => { const legacy = { ...entry, metrics: { ...entry.metrics } }; delete legacy.metrics.commerce; delete legacy.id; delete legacy.created_at; return { ...legacy, id: `learning_${sha(canonicalJson(legacy))}`, created_at: entry.created_at }; });
+  memory.superseded_entries = [];
+  fs.writeFileSync(memoryFile, JSON.stringify(memory));
+  const refreshed = refreshLearning(root, 'act_123', { apply: true });
+  assert.equal(refreshed.added, 4); assert.equal(refreshed.superseded, 4);
+  assert.ok(listLearning(root, 'act_123').entries.every(entry => entry.metrics.commerce), 'enriched representation kept');
+});
+
+test('import rejects a lifecycle child whose parent is retired locally, before any write', t => {
+  const { temporary, root } = fixture(t), plan = planHistory(commerceCollection().account, '2026-11-04T00:00:00Z');
+  const partial = plan.periods.map(period => { const p = commerceCollection(period); p.insights[1].coverage = { status: 'partial', pagination_exhausted: false }; return { period: period.key, snapshot_id: saveSnapshot(root, p).snapshot_id }; });
+  publishHistory(root, 'act_123', plan, partial);
+  const transport = path.join(temporary, 'transport'); fs.mkdirSync(transport, { mode: 0o700 });
+  const other = path.join(temporary, 'other'); fs.cpSync(root, other, { recursive: true });
+  const parent = listLearning(other, 'act_123').entries.find(entry => entry.history_context.period === 'last_30d');
+  recordLearning(other, 'act_123', { stage: 'hypothesis', since: parent.scope.since, until: parent.scope.until, title: 'Remote hypothesis', summary: 'Recorded on the other device.', evidence: parent.evidence, parent_id: parent.id, protocol: { prediction: 'Direction.', alternatives: 'Auction.', falsification: 'No change.' } });
+  const bundle = exportLearning(other, 'act_123', path.join(transport, 'remote.json')).output;
+  publishHistory(root, 'act_123', plan, plan.periods.map(period => ({ period: period.key, snapshot_id: saveSnapshot(root, commerceCollection(period)).snapshot_id })));
+  const memoryFile = path.join(path.resolve(path.dirname(listLearning(root, 'act_123').memory_path)), 'ads-memory.json'), before = fs.readFileSync(memoryFile, 'utf8');
+  assert.throws(() => importLearning(root, 'act_123', bundle), /retired|superseded/);
+  assert.equal(fs.readFileSync(memoryFile, 'utf8'), before);
+  assert.equal(listLearning(root, 'act_123').evidence_integrity, 'VERIFIED_BYTES_NOT_ORIGIN');
+});

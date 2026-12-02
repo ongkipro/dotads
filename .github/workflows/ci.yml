@@ -1,0 +1,57 @@
+name: dotads CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+
+    steps:
+      - name: Check out dotads
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Validate knowledge changelogs and anti-bias experiment corpus
+        run: |
+          node bin/dotads changelog check
+          node bin/dotads learn lint
+          bash bin/dotads-doctor
+
+      - name: Run learning, registry, and workspace tests
+        run: |
+          node --test tests/dotads-learning-registry-test.mjs
+          node --test tests/_dotads-workspace-test.mjs
+
+      - name: Run Meta CLI and MCP offline regression suites
+        run: |
+          bash tests/dotads-meta-test
+          bash tests/dotads-meta-mcp-test
+
+      - name: Run Meta Python SDK provider contracts (SDK v26+)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+          ACCESS_TOKEN: ""
+          META_ACCESS_TOKEN: ""
+        run: |
+          python3 -m venv "$RUNNER_TEMP/meta-provider-tests"
+          "$RUNNER_TEMP/meta-provider-tests/bin/python" -m pip install facebook-business==26.0.2
+          "$RUNNER_TEMP/meta-provider-tests/bin/python" tests/_dotads-meta-provider-test.py
