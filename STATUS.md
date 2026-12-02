@@ -8,10 +8,10 @@ State: READY
 - Meta Ads CLI (`dotads-meta`, `dotads-meta-mcp`), workspace engine, Python SDK adapter, and skills (`meta-ads-cli`, `meta-ads-scout`, `dotads`) extracted cleanly from `~/dotfiles`.
 - Algorithm & Measurement Era Registry (`packages/registry/`) seeded with 7 primary-sourced 2026 changelogs across Meta, Google, and TikTok.
 - Collective Anti-Bias Learning Engine (`packages/learning/`) live with `dotads learn query|lint|contribute`.
+- Published at `ongkipro/dotads` (public) with green CI. Dotfiles clones it automatically (`autoClone: true`) into `~/.local/share/dot/repos/dotads`; edit and push from a development checkout such as `~/Projects/dotads`, and the next `dotsync pull` updates every device.
 
 ## Next
-- Create GitHub repository `ongkipro/dotads` (private initially, public-safe hygiene enforced), push `main`, and flip `autoClone: true` in `~/dotfiles/config/dot-ecosystem.json` if desired.
 - Wave 4: add `dotads-google` (Google Ads API v26.2 + official Google Ads MCP), weekly `changelog-watch.yml`, and SQLite FTS5 corpus indexing.
 
 ## Blockers
-- None locally. Remote `origin` (`ongkipro/dotads`) awaits owner creation/push authorization.
+- None.
