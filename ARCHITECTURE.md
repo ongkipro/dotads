@@ -12,6 +12,7 @@ Updated: 2026-12-02
 3. **Algorithm & Measurement Era Registry (`packages/registry/index.mjs` + `knowledge/algorithms/`)**:
    - Tracks dated official changes with `invalidation_scope` (`applies_to_before`, `applies_to_objectives`, `applies_to_truth_basis`, `downgrade_status`).
    - Automatically flags older records `WATCH_ERA_SHIFT` or `STALE_RETEST_REQUIRED` while sparing `backend_reconciled` records from platform-only attribution shifts.
+   - `dotads changelog watch` (`packages/registry/watch.mjs`) reads the official Google Ads release notes, Meta Marketing API changelog, and TikTok "What's New" pages and reports API versions newer than the registry records. Each source has a canary (the recorded version must still be readable), so a changed layout fails instead of passing silently. `.github/workflows/changelog-watch.yml` runs it weekly and opens one issue per new version with a draft entry that `changelog check` rejects until a human fills `summary`.
 4. **3-Tier Anti-Bias Learning Engine (`packages/learning/index.mjs` + `knowledge/experiments/`)**:
    - Tier 1 (Local Private `0700`): raw snapshots, `ads-memory.json`, `NOTES.md`.
    - Tier 2 (Optional Org Private): team playbooks.

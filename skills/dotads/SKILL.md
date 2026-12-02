@@ -14,7 +14,7 @@ Standalone companion repository (`ongkipro/dotads`) synced alongside `~/dotfiles
 |---|---|
 | Meta Ads campaign ops, manifests, CPAS, insights, BM workspaces | `meta-ads-cli` (`dotads-meta`, `dotads-meta-mcp`) |
 | Meta Ad Library competitor research | `meta-ads-scout` |
-| Platform algorithm & measurement shifts (Meta, Google, TikTok) | `dotads changelog list [--platform P]` |
+| Platform algorithm & measurement shifts (Meta, Google, TikTok) | `dotads changelog list [--platform P]`; `dotads changelog watch` reports API versions newer than the registry |
 | Stratified empirical experiment lookup / anti-bias contribution | `dotads learn query` · `dotads learn contribute <file> --dry-run` |
 | Web/storefront Pixel, CAPI, GTM, Consent Mode v2, Events API code | `meta-ads-signal-engine`, `google-ads-signal-engine`, `tiktok-ads-signal-engine` (in `dotfiles`) |
 

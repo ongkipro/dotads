@@ -8,7 +8,7 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "test": "node --test tests/dotads-learning-registry-test.mjs tests/_dotads-workspace-test.mjs && bash tests/dotads-meta-test && bash tests/dotads-meta-mcp-test",
+    "test": "node --test tests/dotads-learning-registry-test.mjs tests/dotads-changelog-watch-test.mjs tests/_dotads-workspace-test.mjs && bash tests/dotads-meta-test && bash tests/dotads-meta-mcp-test",
     "lint": "node bin/dotads changelog check && node bin/dotads learn lint",
     "doctor": "bash bin/dotads-doctor"
   }

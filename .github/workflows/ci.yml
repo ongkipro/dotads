@@ -39,6 +39,7 @@ jobs:
       - name: Run learning, registry, and workspace tests
         run: |
           node --test tests/dotads-learning-registry-test.mjs
+          node --test tests/dotads-changelog-watch-test.mjs
           node --test tests/_dotads-workspace-test.mjs
 
       - name: Run Meta CLI and MCP offline regression suites

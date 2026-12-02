@@ -1,0 +1,65 @@
+name: changelog watch
+
+# Weekly read of the official Meta, Google Ads, and TikTok changelog pages. A new
+# API version opens one issue with a draft knowledge/algorithms entry; nothing is
+# committed. A source that cannot be read fails the run, so a changed page layout
+# never passes silently.
+on:
+  schedule:
+    - cron: "17 2 * * 1" # Monday 02:17 UTC (09:17 WIB)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: changelog-watch
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Watch official changelogs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out dotads
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Compare official changelogs with the registry
+        id: watch
+        run: |
+          set +e
+          node bin/dotads changelog watch --issues-dir "$RUNNER_TEMP/changelog-issues"
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Open one issue per new version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          for file in "$RUNNER_TEMP"/changelog-issues/*.md; do
+            title="$(head -n 1 "$file")"
+            existing="$(gh issue list --state all --search "\"$title\" in:title" --json title --jq '.[].title')"
+            if grep -Fxq -- "$title" <<<"$existing"; then
+              echo "already tracked: $title"
+              continue
+            fi
+            tail -n +3 "$file" > "$file.body"
+            gh issue create --title "$title" --body-file "$file.body"
+          done
+
+      - name: Fail when a source could not be read
+        if: steps.watch.outputs.status != '0'
+        run: |
+          echo "::error::a changelog source could not be read; see the Compare step"
+          exit 1

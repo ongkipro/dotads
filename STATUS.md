@@ -11,7 +11,7 @@ State: READY
 - Published at `ongkipro/dotads` (public) with green CI. Dotfiles clones it automatically (`autoClone: true`) into `~/.local/share/dot/repos/dotads`; edit and push from a development checkout such as `~/Projects/dotads`, and the next `dotsync pull` updates every device.
 
 ## Next
-- Wave 4: add `dotads-google` (Google Ads API v26.2 + official Google Ads MCP), weekly `changelog-watch.yml`, and SQLite FTS5 corpus indexing.
+- Wave 4: add `dotads-google` (Google Ads API v26.2 + official Google Ads MCP) and SQLite FTS5 corpus indexing.
 
 ## Blockers
 - None.
