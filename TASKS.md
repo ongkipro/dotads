@@ -1,12 +1,17 @@
 # Tasks — dotads
 
-Updated: 2026-12-02
+Updated: 2026-12-06
 
 ## Open
 
 ### T-003: Implement `dotads-google` (Google Ads API v26.2 + official Google Ads MCP bridge)
 - **Risk:** R2.
 - **Acceptance:** Offline manifest validator (MCC isolation, micro-unit budgets, Consent Mode v2 prerequisite), dry-run planner, read-only diagnostics, and offline regression suite.
+
+### T-004: Add `dotads-meta analyst` offline analysis suite (mer, ab-test, breakdown, cohort)
+- **Risk:** R2 (money-path calculations; offline only, no API calls or mutations).
+- **Scope:** `mer` (blended MER, aMER, multi-channel attribution overlap, net profit against break-even MER), `ab-test` (two-proportion Z-test, confidence, ROAS winner), `breakdown` (group CSV/JSON insights exports by age, gender, placement, region, or day to find ROAS pockets and waste), `cohort` (D1/D30/D60/D90 cohort ROAS, gross-margin LTV:CAC, payback days).
+- **Acceptance:** Each subcommand validates its inputs and rejects invalid values; formulas are covered by offline fixture tests with hand-computed expected values; outputs label heuristic limits (attribution overlap is not causal lift; significance needs a minimum sample); the anti-bias rules apply (stratify by platform, market, funnel, and objective; no client data leaves the device). An earlier unreviewed draft exists outside this repository and is reference only.
 
 ## Done
 
