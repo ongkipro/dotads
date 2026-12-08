@@ -8,10 +8,10 @@ description: >-
 
 Two layers: the official `meta` CLI (`pipx install meta-ads`; verified 1.3.1 with SDK 26.0.2 on 2026-11-04; Graph/
 Marketing API calls, chunked media upload, DCO/Flexible format, insights,
-guidance) and the dotfiles helper `dotads-meta` (injects `META_ACCESS_TOKEN`
+guidance) and the `dotads` helper `dotads-meta` (injects `META_ACCESS_TOKEN`
 from `secrets-env` into the child process, validates a declarative manifest
 offline, dry-runs by default, deploys L3→L1 idempotently with SHA-256 media
-caching in `.meta-state.json`). Named env profiles automatically prepare BM roots outside dotfiles:
+caching in `.meta-state.json`). Named env profiles automatically prepare BM roots outside dotfiles/dotads:
 `~/Documents/dotads-meta-report/<bm-name>--bm_<id>/<Account Name> (act_<id>)/`.
 Campaigns, notes and Markdown reports stay account-local; reusable assets live
 under the BM's `assets/` (optional temporary copies, never auto-deleted).
@@ -30,7 +30,7 @@ and optional `_NAME`; preserve its exact `token_env` and select `--bm <KEY>`.
 Legacy `META_BM_<KEY>_NAME`, `_ID`, `_ACCESS_TOKEN` stays supported; never define
 multiple token formats for one BM or silently rewrite existing token bindings.
 Local token presence is not proof of live access.
-Never commit client media or campaign state into `~/dotfiles`.
+Never commit client media or campaign state into `~/dotfiles` or `dotads`.
 
 Read only this file up front; open the reference the chosen path names.
 

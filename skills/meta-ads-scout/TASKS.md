@@ -1,7 +1,7 @@
 # Meta Ads Scout Status
 
 Project: Meta Ads Scout
-Path: `~/dotfiles/skills/local/meta-ads-scout`
+Path: `~/.local/share/dot/repos/dotads/skills/meta-ads-scout` (repo `ongkipro/dotads`)
 
 ## Implemented contract
 

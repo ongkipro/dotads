@@ -36,7 +36,7 @@ For an API-eligible request, first retrieve the current API reference and set th
 META_GRAPH_API_VERSION='<current version, for example vNN.N>' \
 META_AD_TYPE='ALL' \
 META_AD_MAX_RESULTS='25' \
-  node ~/dotfiles/skills/local/meta-ads-scout/scout.js "<PRODUCT_KEYWORD>" "<ISO_COUNTRY_CODE>"
+  node "${DOTADS_REPO:-$HOME/.local/share/dot/repos/dotads}/skills/meta-ads-scout/scout.js" "<PRODUCT_KEYWORD>" "<ISO_COUNTRY_CODE>"
 ```
 
 Prefer injecting `META_ACCESS_TOKEN` through the runtime's existing secret mechanism rather than typing it in an interactive shell. The script sends it in the Authorization header and never includes it in JSON output.

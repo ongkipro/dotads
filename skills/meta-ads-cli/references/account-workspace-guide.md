@@ -4,14 +4,14 @@ Reviewed: **2026-10-27**. Revision: **3**. Status: **audited design proposal; re
 
 The confirmed workspace root is **`~/Documents/dotads-meta-report/`**. The helper
 should create it automatically when the first account workspace is prepared.
-This guide concerns the `dotads-meta` CLI in dotfiles, not the separate DotAds
+This guide concerns the `dotads-meta` CLI in `ongkipro/dotads` (synced alongside dotfiles via `dot-eco`), not the separate DotAds
 web application. Technical documentation stays English; Indonesian customer
 content and public market evidence apply only to an explicitly selected ID market.
 
-Maintained source: `dotfiles/skills/local/meta-ads-cli/references/account-workspace-guide.md`.
+Maintained source: `ongkipro/dotads` `skills/meta-ads-cli/references/account-workspace-guide.md` (`~/.local/share/dot/repos/dotads/skills/meta-ads-cli/references/account-workspace-guide.md`).
 The DotAds application's `docs/references/dotads-meta/` holds an identical,
 explicitly mirrored documentation bundle. Its manifest records source paths and
-content hashes. Edit the maintained dotfiles source, obtain the appropriate
+content hashes. Edit the maintained `dotads` source, obtain the appropriate
 review, and refresh/verify the mirror together; do not edit the mirror as a
 second specification. Earlier Documents research files are retained snapshots.
 

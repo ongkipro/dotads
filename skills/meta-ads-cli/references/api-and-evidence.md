@@ -59,9 +59,9 @@ meta.api.client.get_api() omitting api_version. The SDK therefore selects its
 v24.0 default. These are dated local observations, not portable runtime facts.
 
 The helper does not set a Graph API version or provide a version override. No
-real request header or server auto-upgrade was inspected. Do not infer v26 wire
+real request header or server auto-upgrade was inspected. Do not infer v26/v27 wire
 compatibility from the CLI release number or replace its constrained SDK without
-an upstream-compatible migration. Recheck upstream before v24 support ends.
+an upstream-compatible migration (historical Marketing API v24.0 retired on 2026-11-10).
 
 ## Bounded helper coverage
 

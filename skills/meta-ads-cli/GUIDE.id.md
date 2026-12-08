@@ -29,8 +29,9 @@ sesuai izin tersebut, jelaskan hasil dalam Bahasa Indonesia, dan tampilkan bukti
 Bedakan hasil aktual, perkiraan, dan fitur yang masih berupa rancangan.
 ```
 
-Lokasi sumber default adalah `~/dotfiles/skills/local/meta-ads-cli/`. Jika repo
-berada di tempat lain, minta AI mencari skill yang terpasang. Salinan lengkap
+Lokasi sumber default adalah `~/.local/share/dot/repos/dotads/skills/meta-ads-cli/`
+(repo `ongkipro/dotads`, disinkronkan via `dot-eco`). Jika repo
+berada di tempat lain (`DOTADS_REPO`), minta AI mencari skill yang terpasang. Salinan lengkap
 juga ada di `docs/references/dotads-meta/` pada repo aplikasi DotAds.
 
 ## Siapa mengerjakan apa
@@ -300,7 +301,7 @@ atau menilai kampanye yang mengarah ke Shopee.
 
 | Lokasi/file | Fungsi |
 |---|---|
-| `~/dotfiles/skills/local/meta-ads-cli/` | Sumber panduan, aturan dan referensi bersama. |
+| `~/.local/share/dot/repos/dotads/skills/meta-ads-cli/` | Sumber panduan, aturan dan referensi bersama (`ongkipro/dotads`). |
 | `docs/references/dotads-meta/` dalam repo DotAds | Salinan dokumentasi lengkap, dengan `mirror.json` untuk memeriksa hash. |
 | `brand.json` | Konfigurasi operasional dan referensi nama secret; cocokkan dengan akun yang dipilih. |
 | `campaigns/`, `media/`, `memory/` | Kerangka kerja yang sudah didukung helper; catatan memory bukan bukti winning. |

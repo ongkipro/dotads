@@ -1,7 +1,7 @@
 ---
 name: dotads
 description: >-
-  Route multi-platform ads operations, platform algorithm changelogs, and anti-bias empirical learning via dotads (dotads-meta, future dotads-google/tiktok). Not web tracking code (*-ads-signal-engine). Triggers: dotads, algo ads, benchmark ads, learning ads.
+  Route multi-platform ads ops, algorithm changelogs, and anti-bias learning via dotads (dotads-meta, future google/tiktok). Not web tracking (*-ads-signal-engine). Triggers: dotads, algo ads, benchmark ads, learning ads.
 ---
 
 # dotads — Multi-Platform Ads Ecosystem
