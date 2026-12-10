@@ -13,7 +13,9 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -24,7 +26,9 @@ from facebook_business.session import FacebookSession
 from requests.exceptions import Timeout
 
 
-SPEC = importlib.util.spec_from_file_location("dotads_provider", Path(__file__).resolve().parent.parent / "bin" / "_dotads-meta-provider.py")
+ROOT = Path(__file__).resolve().parent.parent
+NODE_BIN = shutil.which("node")
+SPEC = importlib.util.spec_from_file_location("dotads_provider", ROOT / "bin" / "_dotads-meta-provider.py")
 provider = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(provider)
 SDK_VERSION = importlib.metadata.version("facebook-business")
@@ -638,6 +642,481 @@ class ProviderTests(unittest.TestCase):
                 status = provider.main()
             self.assertEqual(status, 1)
             self.assertEqual(json.loads(output.getvalue())["error"]["code"], "INVALID_REQUEST")
+
+    def test_active_or_spent_fetches_insights_first_and_scopes_inventory_without_adcreatives_edge(self):
+        legacy = provider.plan(REQUEST)
+        self.assertNotIn("inventory_scope", legacy["request"])
+        self.assertNotIn("inventory_scope", legacy["scope"])
+        self.assertEqual(provider.plan({**REQUEST, "inventory_scope": "all"}), legacy, "explicit all stays byte-identical")
+        scoped_req = {**REQUEST, "inventory_scope": "active_or_spent"}
+        scoped_plan = provider.plan(scoped_req)
+        self.assertEqual(scoped_plan["scope"]["inventory_scope"], "active_or_spent")
+        self.assertEqual(scoped_plan["scope"]["inventory_filters"]["creatives"], {"mode": "referenced_by_ads"})
+        self.assertNotEqual(scoped_plan["scope"], legacy["scope"])
+        for bad in ({"operation": "accounts", "inventory_scope": "active_or_spent"},
+                    {**REQUEST, "operation": "insights", "inventory_scope": "active_or_spent"},
+                    {**REQUEST, "inventory_scope": "bogus"}):
+            with self.subTest(bad=bad), self.assertRaises(provider.ProviderError) as caught:
+                provider.plan(bad)
+            self.assertEqual(caught.exception.detail["code"], "INVALID_REQUEST")
+
+        routes = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10"), insight("campaign", campaign_id="11")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20"), insight("adset", campaign_id="11", adset_id="21")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="30"),
+                          insight("ad", campaign_id="11", adset_id="21", ad_id="31")]},
+            ],
+            "act_123/ads": [{"data": [
+                {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "account_id": "123", "name": "Shared Creative"}},
+                {"id": "32", "account_id": "123", "campaign_id": "12", "adset_id": "22", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "name": "Shared Creative"}},  # omits account_id on nested creative
+            ]}],
+            # Paused ad 31 spent in range -> fetched by direct single-node GET with inline creative.
+            "31": [{"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "PAUSED",
+                    "creative": {"id": "41", "account_id": "123", "name": "Paused Ad Creative"}}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "ACTIVE"}]}],
+            # Adset 21 (spent, paused) and 22 (parent of active ad 32) fetched by single-node GET.
+            "21": [{"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "PAUSED"}],
+            "22": [{"id": "22", "account_id": "123", "campaign_id": "12", "effective_status": "PAUSED"}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123", "effective_status": "ACTIVE"}]}],
+            "11": [{"id": "11", "account_id": "123", "effective_status": "ARCHIVED"}],
+            "12": [{"id": "12", "account_id": "123", "effective_status": "PAUSED"}],
+        }
+        result = self.collect(routes, scoped_req)
+        self.assertEqual(result["scope"], scoped_plan["scope"])
+        paths = [urlsplit(call["url"]).path.split("/", 2)[-1] for call in self.transport.calls]
+        self.assertNotIn("act_123/adcreatives", paths, "active_or_spent must never scan lifetime /adcreatives")
+        self.assertEqual(paths[1:5], ["act_123/insights"] * 4, "insights run before inventory in active_or_spent")
+        self.assertTrue(all(res["status"] == "complete" and res["pagination_exhausted"] for res in result["resources"].values()))
+        self.assertEqual([r["id"] for r in result["resources"]["campaigns"]["rows"]], ["10", "11", "12"])
+        self.assertEqual([r["id"] for r in result["resources"]["adsets"]["rows"]], ["20", "21", "22"])
+        self.assertEqual([r["id"] for r in result["resources"]["ads"]["rows"]], ["30", "32", "31"])
+        # Ad rows keep normalized {"id": ...} creative references, while creatives are deduplicated.
+        self.assertEqual([r["creative"] for r in result["resources"]["ads"]["rows"]], [{"id": "40"}, {"id": "40"}, {"id": "41"}])
+        self.assertEqual([r["id"] for r in result["resources"]["creatives"]["rows"]], ["40", "41"])
+        self.assertTrue(all(r["account_id"] == "123" for r in result["resources"]["creatives"]["rows"]))
+
+    def test_active_or_spent_handles_deleted_fallback_reduce_payload_cross_account_and_rate_limit(self):
+        scoped_req = {**REQUEST, "inventory_scope": "active_or_spent"}
+        # 1) Inline creative expansion denied (100) on /ads -> falls back to plain /ads + GET /<creative_id>,
+        #    and DELETED single-node lookup is excluded cleanly.
+        routes = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="30"),
+                          insight("ad", campaign_id="10", adset_id="20", ad_id="99")]},
+            ],
+            "act_123/ads": [
+                HTTPResponse({"error": {"code": 100, "message": TOKEN}}, 400),
+                {"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                           "effective_status": "ACTIVE", "creative": {"id": "40"}}]},
+            ],
+            "99": [{"id": "99", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED"}],
+            "40": [{"id": "40", "account_id": "123", "name": "Fetched Via Node"}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "ACTIVE"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123", "effective_status": "ACTIVE"}]}],
+        }
+        result = self.collect(routes, scoped_req)
+        self.assertEqual(result["resources"]["ads"]["status"], "complete")
+        self.assertEqual([r["id"] for r in result["resources"]["ads"]["rows"]], ["30"])
+        self.assertEqual(result["resources"]["creatives"]["status"], "complete")
+        self.assertEqual(result["resources"]["creatives"]["query"]["edge"], "creative_nodes")
+        self.assertEqual([r["id"] for r in result["resources"]["creatives"]["rows"]], ["40"])
+
+        # 2) Expanded /ads reduces page size on META_REDUCE_PAYLOAD and rejects cross-account nested creatives.
+        too_large = HTTPResponse({"error": {"code": 1, "message": "Please reduce the amount of data"}}, 500)
+        routes2 = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [{"data": []}] * 4,
+            "act_123/ads": [
+                too_large,
+                {"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                           "creative": {"id": "40", "account_id": "999"}}]},
+            ],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+        }
+        res2 = self.collect(routes2, scoped_req)
+        self.assertEqual(res2["resources"]["ads"]["status"], "unavailable")
+        self.assertEqual(res2["resources"]["ads"]["errors"][0]["code"], "ACCOUNT_MISMATCH")
+        self.assertEqual(res2["resources"]["ads"]["page_size_reductions"],
+                         [{"page": 1, "from": 25, "to": 10, "reason": "META_REDUCE_PAYLOAD"}])
+        self.assertEqual(res2["resources"]["creatives"]["status"], "unavailable")
+        self.assertEqual(res2["resources"]["creatives"]["rows"], [])
+        self.assertTrue(any(e.get("code") == "PARENT_ADS_INCOMPLETE" for e in res2["resources"]["creatives"]["errors"]))
+
+        # 2b) Payload reduction exhaustion at limit 1 (both page 1 and multi-page) falls back to plain /ads + node creatives,
+        #     discovering active ads absent from Insights while preserving earlier expanded rows and non-payload errors.
+        routes_exhaust_p1 = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="30")]},
+            ],
+            "act_123/ads": [
+                too_large, too_large, too_large,  # 25 -> 10 -> 1 exhausted on expanded /ads
+                {"data": [
+                    {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE", "creative": {"id": "40"}},
+                    {"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "ACTIVE", "creative": {"id": "41"}},
+                ]},
+            ],
+            "40": [{"id": "40", "account_id": "123", "name": "Creative 40"}],
+            "41": [{"id": "41", "account_id": "123", "name": "Creative 41"}],
+            "act_123/adsets": [{"data": [
+                {"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "ACTIVE"},
+                {"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "ACTIVE"},
+            ]}],
+            "act_123/campaigns": [{"data": [
+                {"id": "10", "account_id": "123", "effective_status": "ACTIVE"},
+                {"id": "11", "account_id": "123", "effective_status": "ACTIVE"},
+            ]}],
+        }
+        res_ex1 = self.collect(routes_exhaust_p1, scoped_req)
+        self.assertTrue(all(r["status"] == "complete" and r["pagination_exhausted"] for r in res_ex1["resources"].values()))
+        self.assertEqual([r["id"] for r in res_ex1["resources"]["ads"]["rows"]], ["30", "31"])
+        self.assertEqual([r["id"] for r in res_ex1["resources"]["creatives"]["rows"]], ["40", "41"])
+        self.assertEqual(res_ex1["resources"]["creatives"]["query"]["edge"], "creative_nodes")
+
+        routes_exhaust_p2 = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [{"data": []}] * 4,
+            "act_123/ads": [
+                {"data": [
+                    {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                     "creative": {"id": "40", "account_id": "123", "name": "Expanded P1"}},
+                    {"id": "88", "account_id": "999", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE"},
+                ], "paging": {"next": "ignored", "cursors": {"after": "p2"}}},
+                too_large, too_large, too_large,  # page 2 exhausts 25 -> 10 -> 1
+                {"data": [
+                    {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE", "creative": {"id": "40"}},
+                    {"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "ACTIVE", "creative": {"id": "41"}},
+                ]},
+            ],
+            "41": [{"id": "41", "account_id": "123", "name": "Fetched P2 Creative"}],
+            "act_123/adsets": [{"data": [
+                {"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "ACTIVE"},
+                {"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "ACTIVE"},
+            ]}],
+            "act_123/campaigns": [{"data": [
+                {"id": "10", "account_id": "123", "effective_status": "ACTIVE"},
+                {"id": "11", "account_id": "123", "effective_status": "ACTIVE"},
+            ]}],
+        }
+        res_ex2 = self.collect(routes_exhaust_p2, scoped_req)
+        # Prior expanded ad 30 kept (no GET /40 call), active ad 31 discovered + GET /41 fetched, page-1 ACCOUNT_MISMATCH preserved.
+        ex2_paths = [urlsplit(call["url"]).path.split("/", 2)[-1] for call in self.transport.calls]
+        self.assertNotIn("40", ex2_paths)
+        self.assertIn("41", ex2_paths)
+        self.assertEqual([r["id"] for r in res_ex2["resources"]["ads"]["rows"]], ["30", "31"])
+        self.assertEqual([r["id"] for r in res_ex2["resources"]["creatives"]["rows"]], ["40", "41"])
+        self.assertEqual(res_ex2["resources"]["ads"]["status"], "partial")
+        self.assertFalse(res_ex2["resources"]["ads"]["pagination_exhausted"])
+        self.assertTrue(any(e.get("code") == "ACCOUNT_MISMATCH" for e in res_ex2["resources"]["ads"]["errors"]))
+
+        # Even with ZERO surviving expanded rows on page 1 (only rejected rows) followed by page-2 payload exhaustion,
+        # the plain-edge fallback must still retain page-1 ACCOUNT_MISMATCH and never claim complete.
+        routes_exhaust_zero_prior = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [{"data": []}] * 4,
+            "act_123/ads": [
+                {"data": [
+                    {"id": "88", "account_id": "999", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE"},
+                ], "paging": {"next": "ignored", "cursors": {"after": "p2"}}},
+                too_large, too_large, too_large,
+                {"data": [
+                    {"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "ACTIVE", "creative": {"id": "41"}},
+                ]},
+            ],
+            "41": [{"id": "41", "account_id": "123", "name": "Creative 41"}],
+            "act_123/adsets": [{"data": [{"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "ACTIVE"}]}],
+            "act_123/campaigns": [{"data": [{"id": "11", "account_id": "123", "effective_status": "ACTIVE"}]}],
+        }
+        res_ex_zero = self.collect(routes_exhaust_zero_prior, scoped_req)
+        self.assertEqual([r["id"] for r in res_ex_zero["resources"]["ads"]["rows"]], ["31"])
+        self.assertEqual(res_ex_zero["resources"]["ads"]["status"], "partial")
+        self.assertFalse(res_ex_zero["resources"]["ads"]["pagination_exhausted"])
+        self.assertTrue(any(e.get("code") == "ACCOUNT_MISMATCH" for e in res_ex_zero["resources"]["ads"]["errors"]))
+        self.assertEqual(res_ex_zero["resources"]["creatives"]["status"], "partial")
+        self.assertEqual(res_ex_zero["resources"]["adsets"]["status"], "partial")
+        self.assertEqual(res_ex_zero["resources"]["campaigns"]["status"], "partial")
+
+        # 3) Partial ads propagates PARENT_ADS_INCOMPLETE to creatives and CHILD_INVENTORY_INCOMPLETE to adsets/campaigns.
+        routes3 = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [{"data": []}] * 4,
+            "act_123/ads": [{"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                                       "creative": {"id": "40", "account_id": "123"}}],
+                             "paging": {"next": "ignored", "cursors": {"after": "next-page"}}}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+        }
+        res3 = self.collect(routes3, {**scoped_req, "max_pages": 1})
+        self.assertEqual(res3["resources"]["ads"]["status"], "partial")
+        self.assertEqual(res3["resources"]["creatives"]["status"], "partial")
+        self.assertFalse(res3["resources"]["creatives"]["pagination_exhausted"])
+        self.assertTrue(any(e.get("code") == "PARENT_ADS_INCOMPLETE" for e in res3["resources"]["creatives"]["errors"]))
+        for parent in ("adsets", "campaigns"):
+            self.assertEqual(res3["resources"][parent]["status"], "partial", parent)
+            self.assertFalse(res3["resources"][parent]["pagination_exhausted"], parent)
+            self.assertTrue(any(e.get("code") == "CHILD_INVENTORY_INCOMPLETE" for e in res3["resources"][parent]["errors"]), parent)
+
+        # 4) Rate limit during insights stops all inventory calls immediately and populates query/observed_fields uniformly.
+        routes4 = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [HTTPResponse({"error": {"code": 17, "message": TOKEN}}, 400)],
+        }
+        res4 = self.collect(routes4, scoped_req)
+        self.assertTrue(res4["source"]["rate_limited"])
+        paths4 = [urlsplit(call["url"]).path.split("/", 2)[-1] for call in self.transport.calls]
+        self.assertEqual(paths4, ["act_123", "act_123/insights"])
+        for name in ("campaigns", "adsets", "ads", "creatives"):
+            self.assertEqual(res4["resources"][name]["status"], "unavailable")
+            self.assertEqual(res4["resources"][name]["errors"][0]["code"], "RATE_LIMITED_SKIPPED")
+            self.assertIn("query", res4["resources"][name])
+            self.assertEqual(res4["resources"][name]["observed_fields"], [])
+
+    def test_active_or_spent_propagates_incomplete_insights_excludes_edge_deleted_and_supports_resolve_entities(self):
+        scoped_req = {**REQUEST, "inventory_scope": "active_or_spent"}
+        # 1) Ad-level Insights truncated by PAGE_LIMIT -> ads, creatives, adsets, campaigns must not claim complete.
+        routes_trunc = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="30")],
+                 "paging": {"next": "ignored", "cursors": {"after": "more-ads"}}},
+            ],
+            "act_123/ads": [{"data": [
+                {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "account_id": "123"}},
+                # Even if Meta ignores effective_status filter and returns DELETED on a scoped edge, exclude it.
+                {"id": "98", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED",
+                 "creative": {"id": "99", "account_id": "123"}},
+            ]}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+        }
+        res_trunc = self.collect(routes_trunc, {**scoped_req, "max_pages": 1})
+        self.assertEqual([r["id"] for r in res_trunc["resources"]["ads"]["rows"]], ["30"], "DELETED row on scoped edge excluded")
+        self.assertEqual([r["id"] for r in res_trunc["resources"]["creatives"]["rows"]], ["40"])
+        for name in ("ads", "adsets", "campaigns"):
+            self.assertEqual(res_trunc["resources"][name]["status"], "partial", name)
+            self.assertFalse(res_trunc["resources"][name]["pagination_exhausted"], name)
+            self.assertTrue(any(e.get("code") == "UPSTREAM_INSIGHTS_INCOMPLETE" for e in res_trunc["resources"][name]["errors"]), name)
+        self.assertEqual(res_trunc["resources"]["creatives"]["status"], "partial")
+        self.assertFalse(res_trunc["resources"]["creatives"]["pagination_exhausted"])
+
+        # 2) Transport error on ad-level Insights -> scoped inventory cannot claim complete.
+        routes_err = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                Timeout(TOKEN), Timeout(TOKEN), Timeout(TOKEN),
+            ],
+            "act_123/ads": [{"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                                       "creative": {"id": "40", "account_id": "123"}}]}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+        }
+        res_err = self.collect(routes_err, scoped_req)
+        self.assertEqual(res_err["insights"][3]["coverage"]["status"], "unavailable")
+        for name in ("ads", "adsets", "campaigns", "creatives"):
+            self.assertNotEqual(res_err["resources"][name]["status"], "complete", name)
+            self.assertFalse(res_err["resources"][name]["pagination_exhausted"], name)
+
+        # 3) resolve_entities fetches ONLY requested missing entity IDs + parents + creatives without edge scans.
+        for bad in ({"operation": "resolve_entities", "account_id": "act_123", "entity_ids": {"bad": ["1"]}},
+                    {"operation": "resolve_entities", "account_id": "act_123", "entity_ids": {"ads": ["0"]}},
+                    {"operation": "resolve_entities", "account_id": "act_123", "entity_ids": {"ads": ["1", "1"]}},
+                    {"operation": "resolve_entities", "account_id": "act_123", "entity_ids": {}, "since": "2026-09-01"}):
+            with self.subTest(bad=bad), self.assertRaises(provider.ProviderError) as caught:
+                provider.plan(bad)
+            self.assertEqual(caught.exception.detail["code"], "INVALID_REQUEST")
+        delta_req = {"operation": "resolve_entities", "account_id": "act_123",
+                     "entity_ids": {"ads": ["31"], "adsets": [], "campaigns": []}}
+        self.assertEqual(provider.plan(delta_req)["scope"], {})
+        delta_routes = {
+            "act_123": [ACCOUNT],
+            "31": [{"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "PAUSED",
+                    "creative": {"id": "41", "account_id": "123", "name": "Delta Creative"}}],
+            "21": [{"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "PAUSED"}],
+            "11": [{"id": "11", "account_id": "123", "effective_status": "ARCHIVED"}],
+        }
+        delta = self.collect(delta_routes, delta_req)
+        delta_paths = [urlsplit(call["url"]).path.split("/", 2)[-1] for call in self.transport.calls]
+        self.assertEqual(delta_paths, ["act_123", "31", "21", "11"], "resolve_entities never scans account edges")
+        for call in self.transport.calls:
+            self.assertEqual(call["method"], "GET")
+            self.assertNotIn("ids", call.get("params", {}))
+            self.assertNotIn("filtering", call.get("params", {}))
+            self.assertFalse(urlsplit(call["url"]).path.endswith("/adcreatives"))
+        self.assertEqual([r["id"] for r in delta["resources"]["ads"]["rows"]], ["31"])
+        self.assertEqual([r["id"] for r in delta["resources"]["adsets"]["rows"]], ["21"])
+        self.assertEqual([r["id"] for r in delta["resources"]["campaigns"]["rows"]], ["11"])
+        self.assertEqual([r["id"] for r in delta["resources"]["creatives"]["rows"]], ["41"])
+        self.assertTrue(all(r["status"] == "complete" for r in delta["resources"].values()))
+
+        # 4) Identity checks MUST precede DELETED exclusion on both scoped edge and node lookups,
+        #    including foreign-account embedded creatives on DELETED ads.
+        routes_foreign_deleted = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="31"),
+                          insight("ad", campaign_id="10", adset_id="20", ad_id="32"),
+                          insight("ad", campaign_id="10", adset_id="20", ad_id="34")]},
+            ],
+            "act_123/ads": [{"data": [
+                {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "account_id": "123"}},
+                {"id": "88", "account_id": "999", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED"},
+                {"id": "89", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED",
+                 "creative": {"id": "49", "account_id": "999"}},
+            ]}],
+            "31": [{"id": "31", "account_id": "999", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED"}],
+            "32": [{"id": "999", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED"}],
+            "34": [{"id": "34", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "DELETED",
+                    "creative": {"id": "50", "account_id": "999"}}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+        }
+        res_foreign = self.collect(routes_foreign_deleted, scoped_req)
+        ad_error_codes = [e["code"] for e in res_foreign["resources"]["ads"]["errors"]]
+        self.assertEqual(ad_error_codes.count("ACCOUNT_MISMATCH"), 4, ad_error_codes)
+        self.assertIn("INVALID_ROW", ad_error_codes)
+        self.assertEqual(res_foreign["resources"]["ads"]["status"], "partial")
+
+        # 5) Runtime golden parity: omitted inventory_scope vs explicit inventory_scope="all" (including partial error).
+        def normalize_ts(payload):
+            copy_payload = copy.deepcopy(payload)
+            copy_payload["source"]["started_at"] = copy_payload["source"]["finished_at"] = "FIXED"
+            return copy_payload
+        routes_legacy = base_routes()
+        routes_legacy["act_123/adsets"] = [
+            HTTPResponse({"error": {"code": 100, "message": TOKEN}}, 400),
+            {"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]},
+        ]
+        omitted = normalize_ts(self.collect(routes_legacy, REQUEST))
+        omitted_calls = [(c["method"], c["url"], c["params"]) for c in self.transport.calls]
+        explicit_all = normalize_ts(self.collect(routes_legacy, {**REQUEST, "inventory_scope": "all"}))
+        explicit_calls = [(c["method"], c["url"], c["params"]) for c in self.transport.calls]
+        self.assertEqual(omitted, explicit_all)
+        self.assertEqual(omitted_calls, explicit_calls)
+
+        # 6) Retained ad whose parent adset returns DELETED marks adsets MISSING_PARENT_ENTITY and campaigns CHILD_INVENTORY_INCOMPLETE.
+        routes_del_parent = {
+            "act_123": [ACCOUNT],
+            "act_123/insights": [{"data": []}] * 4,
+            "act_123/ads": [{"data": [
+                {"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "account_id": "123"}},
+                # Duplicate creative ID 40 with conflicting account_id must still trigger ACCOUNT_MISMATCH before dedup.
+                {"id": "33", "account_id": "123", "campaign_id": "10", "adset_id": "20", "effective_status": "ACTIVE",
+                 "creative": {"id": "40", "account_id": "999"}},
+            ]}],
+            "act_123/adsets": [{"data": []}],
+            "20": [{"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "DELETED"}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123", "effective_status": "ACTIVE"}]}],
+        }
+        res_del_parent = self.collect(routes_del_parent, scoped_req)
+        self.assertEqual(res_del_parent["resources"]["ads"]["status"], "partial")
+        self.assertEqual([r["id"] for r in res_del_parent["resources"]["ads"]["rows"]], ["30"])
+        self.assertTrue(any(e.get("code") == "ACCOUNT_MISMATCH" for e in res_del_parent["resources"]["ads"]["errors"]))
+        self.assertEqual(res_del_parent["resources"]["adsets"]["status"], "unavailable")
+        self.assertFalse(res_del_parent["resources"]["adsets"]["pagination_exhausted"])
+        self.assertTrue(any(e.get("code") == "MISSING_PARENT_ENTITY" for e in res_del_parent["resources"]["adsets"]["errors"]))
+        self.assertEqual(res_del_parent["resources"]["campaigns"]["status"], "partial")
+        self.assertTrue(any(e.get("code") == "CHILD_INVENTORY_INCOMPLETE" for e in res_del_parent["resources"]["campaigns"]["errors"]))
+        self.assertEqual(res_del_parent["resources"]["creatives"]["status"], "partial")
+        self.assertEqual([r["id"] for r in res_del_parent["resources"]["creatives"]["rows"]], ["40"])
+        self.assertTrue(any(e.get("code") == "PARENT_ADS_INCOMPLETE" for e in res_del_parent["resources"]["creatives"]["errors"]))
+
+        # 8) Cross-language contract parity: real Python provider outputs must pass JS validateCollection
+        #    and match JS applyScopedCoverage completeness decisions identically across all scoped scenarios.
+        res_complete = self.collect({
+            "act_123": [ACCOUNT],
+            "act_123/insights": [
+                {"data": [insight("account")]},
+                {"data": [insight("campaign", campaign_id="10")]},
+                {"data": [insight("adset", campaign_id="10", adset_id="20")]},
+                {"data": [insight("ad", campaign_id="10", adset_id="20", ad_id="30")]},
+            ],
+            "act_123/ads": [{"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                                       "effective_status": "ACTIVE", "creative": {"id": "40", "account_id": "123"}}]}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10", "effective_status": "ACTIVE"}]}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123", "effective_status": "ACTIVE"}]}],
+        }, scoped_req)
+        res_rl = self.collect({
+            "act_123": [ACCOUNT],
+            "act_123/insights": [HTTPResponse({"error": {"code": 17, "message": TOKEN}}, 400)],
+        }, scoped_req)
+        node_script = (
+            "import fs from 'node:fs';"
+            "import { validateCollection, applyScopedCoverage } from './bin/_dotads-workspace.mjs';"
+            "const cases = JSON.parse(fs.readFileSync(0, 'utf8'));"
+            "for (const [name, payload] of Object.entries(cases)) {"
+            "  validateCollection(payload);"
+            "  const before = Object.fromEntries(Object.entries(payload.resources).map(([k, v]) => [k, [v.status, v.pagination_exhausted]]));"
+            "  const cloned = structuredClone(payload.resources);"
+            "  applyScopedCoverage(cloned, payload.insights);"
+            "  const after = Object.fromEntries(Object.entries(cloned).map(([k, v]) => [k, [v.status, v.pagination_exhausted]]));"
+            "  if (JSON.stringify(before) !== JSON.stringify(after)) {"
+            "    throw new Error(`Parity mismatch on ${name}: ${JSON.stringify(before)} vs ${JSON.stringify(after)}`);"
+            "  }"
+            "}"
+        )
+        parity_cases = {
+            "complete": res_complete,
+            "rate_limited": res_rl,
+            "truncated_insights": res_trunc,
+            "insights_error": res_err,
+            "foreign_deleted": res_foreign,
+            "deleted_parent": res_del_parent,
+        }
+        self.assertIsNotNone(NODE_BIN, "node binary required for Python/JS scoped parity check")
+        parity_run = subprocess.run(
+            [NODE_BIN, "--input-type=module", "-e", node_script],
+            input=json.dumps(parity_cases),
+            cwd=str(ROOT),
+            env={},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(parity_run.returncode, 0, parity_run.stderr)
+
+        # 7) resolve_entities with scan_active_edges=True scans active edges + missing nodes once.
+        edge_resolve_req = {"operation": "resolve_entities", "account_id": "act_123",
+                            "entity_ids": {"ads": ["31"], "adsets": [], "campaigns": []}, "scan_active_edges": True}
+        edge_resolve_routes = {
+            "act_123": [ACCOUNT],
+            "act_123/ads": [{"data": [{"id": "30", "account_id": "123", "campaign_id": "10", "adset_id": "20",
+                                       "creative": {"id": "40", "account_id": "123"}}]}],
+            "31": [{"id": "31", "account_id": "123", "campaign_id": "11", "adset_id": "21", "effective_status": "PAUSED",
+                    "creative": {"id": "41", "account_id": "123"}}],
+            "act_123/adsets": [{"data": [{"id": "20", "account_id": "123", "campaign_id": "10"}]}],
+            "21": [{"id": "21", "account_id": "123", "campaign_id": "11", "effective_status": "PAUSED"}],
+            "act_123/campaigns": [{"data": [{"id": "10", "account_id": "123"}]}],
+            "11": [{"id": "11", "account_id": "123", "effective_status": "PAUSED"}],
+        }
+        edge_resolved = self.collect(edge_resolve_routes, edge_resolve_req)
+        self.assertTrue(all(r["status"] == "complete" for r in edge_resolved["resources"].values()))
+        self.assertEqual(sorted(r["id"] for r in edge_resolved["resources"]["ads"]["rows"]), ["30", "31"])
+        self.assertEqual(sorted(r["id"] for r in edge_resolved["resources"]["campaigns"]["rows"]), ["10", "11"])
 
 
 if __name__ == "__main__":

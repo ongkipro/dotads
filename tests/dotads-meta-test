@@ -1557,7 +1557,315 @@ assert [line.split()[0] for line in lines] == ['collect','insights','insights'],
 assert 'not requested after a Meta rate limit' in limited_run.stderr
 assert limited_run.stderr.count('not requested after a Meta rate limit') == 1
 (tmp / 'provider-rate-limit').unlink()
-print('  PASS reporting CLI: offline source proof, scoped sync/report, copy/move/adoption, canonical failed-refresh fallback, single-inventory history and rate-limit stop')
+
+# Configurable timeout + explicit timeout diagnostics + active_or_spent inventory scope in sync & history.
+call('sync', *scope, '--timeout', '0', '--input', str(export), ok=False)
+call('sync', *scope, '--timeout', '3601', '--input', str(export), ok=False)
+call('sync', *scope, '--timeout', 'abc', '--input', str(export), ok=False)
+call('sync', *scope, '--inventory-scope', 'bogus', '--input', str(export), ok=False)
+
+sleep_fake = tmp / 'fake-sleep-python'
+sleep_fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util, json, sys, time
+spec=importlib.util.spec_from_file_location('provider', sys.argv[1]); provider=importlib.util.module_from_spec(spec); spec.loader.exec_module(provider)
+raw_stdin = sys.stdin.read()
+assert len(raw_stdin) <= 65536, f"Provider stdin request exceeded 64 KiB limit: {len(raw_stdin)}"
+request=provider.validate(json.loads(raw_stdin)); scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request': request, 'scope': scope})); sys.exit(0)
+time.sleep(3)
+''')
+sleep_fake.chmod(0o755)
+timeout_env = dict(env, DOTADS_META_PYTHON=str(sleep_fake))
+timed_out = subprocess.run([str(cmd), 'sync', *scope, '--timeout', '1'], env=timeout_env, text=True, capture_output=True, timeout=15)
+assert timed_out.returncode != 0
+assert 'timed out after 1s' in timed_out.stderr and '--inventory-scope active_or_spent' in timed_out.stderr, timed_out.stderr
+timeout_env_var = dict(timeout_env, DOTADS_META_TIMEOUT_SECONDS='1')
+timed_out_env = subprocess.run([str(cmd), 'sync', *scope], env=timeout_env_var, text=True, capture_output=True, timeout=15)
+assert timed_out_env.returncode != 0 and 'timed out after 1s' in timed_out_env.stderr, timed_out_env.stderr
+# Unregistered workspace must still surface the primary timeout error instead of masking it with ENOENT.
+unreg_timeout = subprocess.run([str(cmd), 'sync', *scope, '--timeout', '1'],
+                               env=dict(timeout_env, DOTADS_WORKSPACE_ROOT=str(tmp / 'never-created-root')),
+                               text=True, capture_output=True, timeout=15)
+assert unreg_timeout.returncode != 0 and 'timed out after 1s' in unreg_timeout.stderr, unreg_timeout.stderr
+
+# Corrupted workspace sync.json during failure recording emits a sanitized warning without masking primary timeout.
+corrupt_root = tmp / 'corrupt-timeout-root'
+subprocess.run([str(cmd), 'sync', *scope, '--input', str(export)], env=dict(env, DOTADS_WORKSPACE_ROOT=str(corrupt_root)), text=True, capture_output=True, check=True)
+corrupt_sync = next(corrupt_root.rglob('sync.json'))
+corrupt_sync.write_text('{corrupt')
+corrupt_run = subprocess.run([str(cmd), 'sync', *scope, '--timeout', '1'],
+                             env=dict(timeout_env, DOTADS_WORKSPACE_ROOT=str(corrupt_root)),
+                             text=True, capture_output=True, timeout=15)
+assert corrupt_run.returncode != 0 and 'timed out after 1s' in corrupt_run.stderr, corrupt_run.stderr
+assert 'failed to persist failure attempt' in corrupt_run.stderr, corrupt_run.stderr
+
+# Live history with --inventory-scope active_or_spent:
+# Paused campaign 99 is absent yesterday, but present in last_7d, last_30d AND this_month.
+# Must perform exactly ONE active-edge scan (resolve_entities scan_active_edges=True on yesterday),
+# FOUR insights calls, and ONE delta resolve_entities (scan_active_edges=False on last_7d),
+# reusing cached campaign 99 on last_30d and this_month with ZERO duplicate Insights or repeated scans.
+scoped_root = tmp / 'history-scoped-reports'
+scoped_env = dict(env, DOTADS_WORKSPACE_ROOT=str(scoped_root))
+scoped_fake = tmp / 'fake-scoped-python'
+scoped_fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util, json, pathlib, sys
+spec=importlib.util.spec_from_file_location('provider', sys.argv[1]); provider=importlib.util.module_from_spec(spec); spec.loader.exec_module(provider)
+raw_stdin = sys.stdin.read()
+assert len(raw_stdin) <= 65536, f"Provider stdin request exceeded 64 KiB limit: {len(raw_stdin)}"
+request=provider.validate(json.loads(raw_stdin)); scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request': request, 'scope': scope})); sys.exit(0)
+base=pathlib.Path(__file__).parent
+extra_tag = ''
+if request['operation']=='resolve_entities':
+    extra_tag = f"edges={request['scan_active_edges']} c={len(request['entity_ids']['campaigns'])}"
+else:
+    extra_tag = request.get('inventory_scope', 'all')
+with open(base/'scoped-calls', 'a') as log: log.write(f"{request['operation']} {extra_tag} {request.get('since', '')}\\n")
+value=json.loads((base/'export.json').read_text())
+value['scope']=scope
+value['account'].update(name='Fixture account')
+if request['operation']=='resolve_entities':
+    if (base/'scoped-chunk-rate-limit').exists() and not request['scan_active_edges']:
+        for k in ('campaigns', 'adsets', 'ads', 'creatives'):
+            value['resources'][k] = {'status': 'unavailable', 'pagination_exhausted': False, 'rows': [], 'errors': [{'code': 'API_ERROR', 'api_code': 17, 'rate_limited': True}], 'observed_fields': []}
+        value['source']['rate_limited'] = True
+        value['insights'] = []
+        print(json.dumps(value)); sys.exit(0)
+    if not request['scan_active_edges']:
+        for k in ('campaigns', 'adsets', 'ads', 'creatives'):
+            value['resources'][k] = {'status': 'complete', 'pagination_exhausted': True, 'rows': [], 'errors': [], 'observed_fields': []}
+    for cid in request['entity_ids']['campaigns']:
+        value['resources']['campaigns']['rows'].append({'id': cid, 'account_id': '123', 'name': f'Paused {cid}', 'effective_status': 'PAUSED'})
+    for sid in request['entity_ids']['adsets']:
+        idx = int(sid) - 120220000000000000
+        value['resources']['adsets']['rows'].append({'id': sid, 'account_id': '123', 'campaign_id': str(120210000000000000 + idx), 'name': f'Paused Adset {sid}', 'effective_status': 'PAUSED'})
+    if (base/'scoped-delta-partial').exists() and not request['scan_active_edges']:
+        value['resources']['campaigns']['status'] = 'partial'
+        value['resources']['campaigns']['pagination_exhausted'] = False
+        value['resources']['campaigns']['errors'] = [{'code': 'API_ERROR', 'api_code': 100, 'message': 'Optional field denied'}]
+    value['insights'] = []
+    print(json.dumps(value)); sys.exit(0)
+wider_sinces=set((base/'scoped-wider-sinces').read_text().splitlines()) if (base/'scoped-wider-sinces').exists() else set()
+partial_yest=(base/'scoped-partial-yesterday').read_text().strip() if (base/'scoped-partial-yesterday').exists() else ''
+huge_since=(base/'scoped-huge-since').read_text().strip() if (base/'scoped-huge-since').exists() else ''
+value['insights']=[]
+for level in request['levels']:
+    rows=[]
+    cov={'status':'complete','pagination_exhausted':True}
+    errs=[]
+    if level=='campaign' and request['since'] in wider_sinces:
+        rows=[{'account_id':'123','campaign_id':'99','date_start':request['since'],'date_stop':request['until'],'spend':'10','impressions':'100'}]
+    if level=='campaign' and request['since']==huge_since:
+        rows=[{'account_id':'123','campaign_id':str(120210000000000000+i),'date_start':request['since'],'date_stop':request['until'],'spend':'1','impressions':'10'} for i in range(3001)]
+    if level=='adset' and request['since']==huge_since:
+        rows=[{'account_id':'123','campaign_id':str(120210000000000000+i),'adset_id':str(120220000000000000+i),'date_start':request['since'],'date_stop':request['until'],'spend':'1','impressions':'10'} for i in range(500)]
+    if level=='ad' and request['since']==partial_yest:
+        cov={'status':'partial','pagination_exhausted':False}
+        errs=[{'code':'PAGE_LIMIT','message':'Truncated'}]
+    value['insights'].append({'query':{'account_id':'123','since':request['since'],'until':request['until'],'level':level,'fields':['account_id','spend'],'breakdowns':[],'time_increment':'all_days','attribution':{},'action_report_time':'conversion'},
+        'coverage':cov,'rows':rows,'errors':errs})
+if request['operation']=='insights': value['resources']={}
+print(json.dumps(value))
+''')
+scoped_fake.chmod(0o755)
+scoped_env['DOTADS_META_PYTHON'] = str(scoped_fake)
+scoped_calls = tmp / 'scoped-calls'
+scoped_sync = subprocess.run([str(cmd), 'sync', *scope, '--inventory-scope', 'active_or_spent'], env=scoped_env, text=True, capture_output=True, timeout=30)
+assert scoped_sync.returncode == 0, (scoped_sync.stdout, scoped_sync.stderr)
+assert json.loads(scoped_sync.stdout)['status'] == 'complete'
+scoped_calls.unlink()
+(tmp / 'scoped-wider-sinces').write_text('\n'.join(plan['periods'][i]['since'] for i in (1, 2, 3)))
+scoped_hist_run = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                                 env=scoped_env, text=True, capture_output=True, timeout=60)
+assert scoped_hist_run.returncode == 0, (scoped_hist_run.stdout, scoped_hist_run.stderr)
+scoped_hist = json.loads(scoped_hist_run.stdout)
+assert scoped_hist['status'] == 'complete'
+sc_lines = scoped_calls.read_text().splitlines()
+assert [l.split()[:2] for l in sc_lines] == [
+    ['insights', 'all'],
+    ['resolve_entities', 'edges=True'],
+    ['insights', 'all'],
+    ['resolve_entities', 'edges=False'],
+    ['insights', 'all'],
+    ['insights', 'all'],
+], sc_lines
+
+# Incomplete yesterday Insights (PAGE_LIMIT) must STILL perform only ONE active-edge scan across all 4 periods:
+# yesterday stays partial, while last_7d/last_30d/this_month complete cleanly.
+scoped_calls.unlink()
+(tmp / 'scoped-partial-yesterday').write_text(plan['periods'][0]['since'])
+partial_yest_run = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                                    env=scoped_env, text=True, capture_output=True, timeout=60)
+(tmp / 'scoped-partial-yesterday').unlink()
+assert partial_yest_run.returncode == 2, (partial_yest_run.returncode, partial_yest_run.stderr)
+py_obs = json.loads(pathlib.Path(json.loads(partial_yest_run.stdout)['observations_path']).read_text())
+assert {p['key']: p['status'] for p in py_obs['periods']} == {'yesterday': 'partial', 'last_7d': 'complete', 'last_30d': 'complete', 'this_month': 'complete'}
+py_lines = scoped_calls.read_text().splitlines()
+assert sum(1 for l in py_lines if 'edges=True' in l) == 1, py_lines
+
+# Partial delta resolution in last_7d must keep last_30d and this_month partial (never silently complete)
+# while retaining prior last_complete_success.
+scoped_calls.unlink()
+(tmp / 'scoped-delta-partial').touch()
+partial_delta_run = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                                   env=scoped_env, text=True, capture_output=True, timeout=60)
+(tmp / 'scoped-delta-partial').unlink()
+assert partial_delta_run.returncode == 2, (partial_delta_run.returncode, partial_delta_run.stdout, partial_delta_run.stderr)
+partial_delta_hist = json.loads(partial_delta_run.stdout)
+assert partial_delta_hist['status'] == 'partial', partial_delta_hist
+obs_delta = json.loads(pathlib.Path(partial_delta_hist['observations_path']).read_text())
+by_key = {p['key']: p['status'] for p in obs_delta['periods']}
+assert by_key == {'yesterday': 'complete', 'last_7d': 'partial', 'last_30d': 'partial', 'this_month': 'partial'}, by_key
+pd_lines = scoped_calls.read_text().splitlines()
+assert [l.split()[:2] for l in pd_lines] == [
+    ['insights', 'all'],
+    ['resolve_entities', 'edges=True'],
+    ['insights', 'all'],
+    ['resolve_entities', 'edges=False'],
+    ['insights', 'all'],
+    ['insights', 'all'],
+], pd_lines
+
+# Realistic 18-digit Meta IDs (3,001 campaigns + 500 adsets = ~75 KiB raw) must chunk strictly under provider's 64 KiB stdin ceiling,
+# and a rate limit on chunk 0 must stop subsequent chunks and later periods immediately.
+scoped_calls.unlink()
+(tmp / 'scoped-wider-sinces').unlink()
+(tmp / 'scoped-huge-since').write_text(plan['periods'][1]['since'])
+huge_run = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                          env=scoped_env, text=True, capture_output=True, timeout=60)
+assert huge_run.returncode == 0, (huge_run.stdout, huge_run.stderr)
+huge_hist = json.loads(huge_run.stdout)
+huge_lines = scoped_calls.read_text().splitlines()
+delta_chunks = [l for l in huge_lines if 'edges=False' in l]
+assert len(delta_chunks) >= 2, huge_lines
+scoped_calls.unlink()
+(tmp / 'scoped-chunk-rate-limit').touch()
+huge_rl = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                         env=scoped_env, text=True, capture_output=True, timeout=60)
+(tmp / 'scoped-chunk-rate-limit').unlink()
+(tmp / 'scoped-huge-since').unlink()
+assert huge_rl.returncode == 2
+rl_lines = scoped_calls.read_text().splitlines()
+# yesterday: insights + resolve_entities(edges=True); last_7d: insights + resolve_entities(edges=False, chunk 0 hits 17 -> chunk 1 & later periods skipped)
+assert sum(1 for l in rl_lines if 'edges=False' in l) == 1, rl_lines
+assert 'not requested after a Meta rate limit' in huge_rl.stderr, huge_rl.stderr
+
+# Failure-path credential guard: non-zero provider exit echoing ACCESS_TOKEN inside error.code must be rejected without leaking token.
+leak_fake = tmp / 'fake-leak-python'
+leak_fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util, json, os, sys
+spec=importlib.util.spec_from_file_location('provider', sys.argv[1]); provider=importlib.util.module_from_spec(spec); spec.loader.exec_module(provider)
+raw_stdin = sys.stdin.read()
+assert len(raw_stdin) <= 65536, f"Provider stdin request exceeded 64 KiB limit: {len(raw_stdin)}"
+request=provider.validate(json.loads(raw_stdin)); scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request': request, 'scope': scope})); sys.exit(0)
+print(json.dumps({'error': {'code': os.environ.get('ACCESS_TOKEN', 'none')}})); sys.exit(1)
+''')
+leak_fake.chmod(0o755)
+leak_run = subprocess.run([str(cmd), 'sync', *scope], env=dict(env, DOTADS_META_PYTHON=str(leak_fake)), text=True, capture_output=True, timeout=15)
+assert leak_run.returncode != 0
+assert 'test-synthetic-fixture-token' not in leak_run.stdout + leak_run.stderr
+assert 'credential material' in leak_run.stderr, leak_run.stderr
+
+# Malformed resolve_entities envelopes must fail explicitly instead of silently skipping or merging corrupt rows.
+bad_delta_fake = tmp / 'fake-bad-delta-python'
+bad_delta_fake.write_text('#!' + sys.executable + '\n' + '''
+import importlib.util, json, pathlib, sys
+spec=importlib.util.spec_from_file_location('provider', sys.argv[1]); provider=importlib.util.module_from_spec(spec); spec.loader.exec_module(provider)
+raw_stdin = sys.stdin.read()
+assert len(raw_stdin) <= 65536, f"Provider stdin request exceeded 64 KiB limit: {len(raw_stdin)}"
+request=provider.validate(json.loads(raw_stdin)); scope=provider.planned_scope(request)
+if '--plan' in sys.argv: print(json.dumps({'request': request, 'scope': scope})); sys.exit(0)
+base=pathlib.Path(__file__).parent
+value=json.loads((base/'export.json').read_text())
+value['scope']=scope
+value['account'].update(name='Fixture account')
+if request['operation']=='resolve_entities':
+    mode = (base/'bad-delta-mode').read_text().strip()
+    if mode == 'missing_resource':
+        del value['resources']['creatives']
+    elif mode == 'inconsistent_status':
+        value['resources']['campaigns']['status'] = 'partial'
+        value['resources']['campaigns']['pagination_exhausted'] = True
+        value['resources']['campaigns']['errors'] = []
+    elif mode == 'duplicate_id':
+        value['resources']['campaigns']['rows'].append(dict(value['resources']['campaigns']['rows'][0], name='Conflicting Duplicate'))
+    elif mode == 'missing_parent_id':
+        del value['resources']['adsets']['rows'][0]['campaign_id']
+    elif mode == 'malformed_source':
+        del value['source']['finished_at']
+    elif mode == 'invalid_timestamp':
+        value['source']['finished_at'] = 'not-a-timestamp'
+    elif mode == 'reversed_timestamps':
+        value['source']['started_at'] = '2026-11-05T00:00:00Z'
+        value['source']['finished_at'] = '2026-11-04T00:00:00Z'
+    elif mode == 'missing_source_kind':
+        del value['source']['kind']
+    elif mode == 'missing_sdk_version':
+        del value['source']['sdk_version']
+    elif mode == 'missing_api_version':
+        del value['source']['api_version']
+    elif mode == 'malformed_error':
+        value['resources']['campaigns']['status'] = 'partial'
+        value['resources']['campaigns']['pagination_exhausted'] = False
+        value['resources']['campaigns']['errors'] = ['not-an-object']
+    elif mode == 'inconsistent_rate_limit':
+        value['source']['rate_limited'] = False
+        value['resources']['campaigns']['status'] = 'partial'
+        value['resources']['campaigns']['pagination_exhausted'] = False
+        value['resources']['campaigns']['errors'] = [{'code': 'API_ERROR', 'api_code': 17, 'rate_limited': True}]
+    elif mode == 'cross_chunk_conflict':
+        if not request['scan_active_edges']:
+            (base / 'conflict-delta-hit').write_text('hit')
+            adset0 = dict(value['resources']['adsets']['rows'][0], campaign_id='999999')
+            value['resources'] = {
+                'campaigns': {'status': 'complete', 'pagination_exhausted': True, 'rows': [{'id': '999999', 'account_id': '123', 'name': 'Uncommitted Campaign'}], 'errors': [], 'observed_fields': ['account_id', 'id', 'name']},
+                'adsets': {'status': 'complete', 'pagination_exhausted': True, 'rows': [adset0], 'errors': [], 'observed_fields': []},
+                'ads': {'status': 'complete', 'pagination_exhausted': True, 'rows': [], 'errors': [], 'observed_fields': []},
+                'creatives': {'status': 'complete', 'pagination_exhausted': True, 'rows': [], 'errors': [], 'observed_fields': []},
+            }
+    value['insights'] = []
+    print(json.dumps(value)); sys.exit(0)
+mode_file = base / 'bad-delta-mode'
+active_mode = mode_file.read_text().strip() if mode_file.exists() else ''
+value['insights']=[]
+for level in request['levels']:
+    rows = [{'account_id': '123', 'campaign_id': '999999', 'date_start': request['since'], 'date_stop': request['until'], 'spend': '5', 'impressions': '50'}] if (active_mode == 'cross_chunk_conflict' and level == 'campaign' and request['since'] != (base/'conflict-first-since').read_text().strip()) else []
+    value['insights'].append({'query':{'account_id':'123','since':request['since'],'until':request['until'],'level':level,'fields':['account_id','spend'],'breakdowns':[],'time_increment':'all_days','attribution':{},'action_report_time':'conversion'},
+        'coverage':{'status':'complete','pagination_exhausted':True},'rows':rows,'errors':[]})
+value['resources']={}
+print(json.dumps(value))
+''')
+bad_delta_fake.chmod(0o755)
+(tmp / 'conflict-first-since').write_text(plan['periods'][0]['since'])
+for bad_mode in ('missing_resource', 'inconsistent_status', 'duplicate_id', 'missing_parent_id', 'malformed_source', 'invalid_timestamp', 'reversed_timestamps', 'missing_source_kind', 'missing_sdk_version', 'missing_api_version', 'malformed_error', 'inconsistent_rate_limit'):
+    (tmp / 'bad-delta-mode').write_text(bad_mode)
+    bad_res = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                             env=dict(scoped_env, DOTADS_META_PYTHON=str(bad_delta_fake)), text=True, capture_output=True, timeout=30)
+    assert bad_res.returncode == 2, (bad_mode, bad_res.returncode, bad_res.stderr)
+    assert all(p['status'] == 'failed' for p in json.loads(pathlib.Path(json.loads(bad_res.stdout)['observations_path']).read_text())['periods']), bad_mode
+# Cross-chunk conflicting parent identity must fail atomically in mergeDeltaIntoInventory and keep prior last_complete_success intact.
+(tmp / 'bad-delta-mode').write_text('cross_chunk_conflict')
+conflict_res = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--json'],
+                              env=dict(scoped_env, DOTADS_META_PYTHON=str(bad_delta_fake)), text=True, capture_output=True, timeout=30)
+assert conflict_res.returncode == 2, (conflict_res.returncode, conflict_res.stderr)
+assert (tmp / 'conflict-delta-hit').exists(), 'cross_chunk_conflict test did not reach delta resolution'
+assert 'History last_7d: collection or publication failed' in conflict_res.stderr, conflict_res.stderr
+conflict_periods = {p['key']: p['status'] for p in json.loads(pathlib.Path(json.loads(conflict_res.stdout)['observations_path']).read_text())['periods']}
+assert conflict_periods == {'yesterday': 'complete', 'last_7d': 'failed', 'last_30d': 'failed', 'this_month': 'failed'}, conflict_periods
+assert json.loads((pathlib.Path(huge_hist['report_path']).parents[3] / 'history.json').read_text())['last_complete_success']['revision_id'] == huge_hist['revision_id']
+(tmp / 'conflict-delta-hit').unlink()
+(tmp / 'bad-delta-mode').unlink()
+(tmp / 'conflict-first-since').unlink()
+
+# History timeout surfaces clear timeout guidance and preserves prior complete history pointer.
+hist_timeout_run = subprocess.run([str(cmd), 'history', '--account', 'act_123', '--as-of', anchor, '--inventory-scope', 'active_or_spent', '--timeout', '1', '--json'],
+                                  env=dict(scoped_env, DOTADS_META_PYTHON=str(sleep_fake)), text=True, capture_output=True, timeout=30)
+assert hist_timeout_run.returncode == 2, (hist_timeout_run.returncode, hist_timeout_run.stderr)
+assert 'timed out after 1s' in hist_timeout_run.stderr and '--inventory-scope active_or_spent' in hist_timeout_run.stderr, hist_timeout_run.stderr
+scoped_hist_ptr = json.loads((pathlib.Path(huge_hist['report_path']).parents[3] / 'history.json').read_text())
+assert scoped_hist_ptr['last_complete_success']['revision_id'] == huge_hist['revision_id']
+print('  PASS reporting CLI: offline source proof, scoped sync/report, copy/move/adoption, canonical failed-refresh fallback, single-inventory history, rate-limit stop, configurable timeout and active_or_spent scope')
 PYREPORTING
 then ok "account reporting CLI integration"; else bad "account reporting CLI regression"; fi
 

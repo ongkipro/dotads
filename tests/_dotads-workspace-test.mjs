@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
+import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, applyScopedCoverage, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
 
 function fixture(t) {
   const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotads-workspace-test-')));
@@ -1050,4 +1050,85 @@ test('import rejects a lifecycle child whose parent is retired locally, before a
   assert.throws(() => importLearning(root, 'act_123', bundle), /retired|superseded/);
   assert.equal(fs.readFileSync(memoryFile, 'utf8'), before);
   assert.equal(listLearning(root, 'act_123').evidence_integrity, 'VERIFIED_BYTES_NOT_ORIGIN');
+});
+
+test('inventory_scope active_or_spent gets a distinct scope key, discloses scope in REPORT.md and rejects invalid values', t => {
+  const { root } = fixture(t);
+  const full = commerceCollection();
+  const savedFull = saveSnapshot(root, full);
+  const fullReport = fs.readFileSync(renderReport(root, 'act_123', { snapshotId: savedFull.snapshot_id }).report_path, 'utf8');
+  assert.doesNotMatch(fullReport, /Inventory scope: \*\*active_or_spent\*\*/);
+
+  const scoped = commerceCollection();
+  scoped.scope.inventory_scope = 'active_or_spent';
+  scoped.scope.inventory_filters = {
+    campaigns: { mode: 'active_or_spent', effective_status: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'], include_insight_entities: true, excluded_statuses: ['DELETED'] },
+    adsets: { mode: 'active_or_spent', effective_status: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'], include_insight_entities: true, excluded_statuses: ['DELETED'] },
+    ads: { mode: 'active_or_spent', effective_status: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES', 'PENDING_REVIEW', 'PENDING_BILLING_INFO', 'PREAPPROVED'], include_insight_entities: true, excluded_statuses: ['DELETED'] },
+    creatives: { mode: 'referenced_by_ads' },
+  };
+  const savedScoped = saveSnapshot(root, scoped);
+  assert.equal(savedScoped.status, 'complete');
+  assert.notEqual(savedScoped.scope_key, savedFull.scope_key);
+  const scopedReport = fs.readFileSync(renderReport(root, 'act_123', { snapshotId: savedScoped.snapshot_id }).report_path, 'utf8');
+  assert.match(scopedReport, /Inventory scope: \*\*active_or_spent\*\*/);
+
+  const invalid = commerceCollection();
+  invalid.scope.inventory_scope = 'active_only';
+  assert.throws(() => saveSnapshot(root, invalid), /unsupported inventory scope/);
+
+  // Malformed offline active_or_spent imports must fail semantic contract validation.
+  const badFilters = [
+    () => { const p = commerceCollection(); p.scope.inventory_scope = 'active_or_spent'; return p; },
+    () => { const p = structuredClone(scoped); p.scope.inventory_filters.creatives = {}; return p; },
+    () => { const p = structuredClone(scoped); p.scope.inventory_filters.campaigns.include_insight_entities = false; return p; },
+    () => { const p = structuredClone(scoped); p.scope.inventory_filters.ads.effective_status.push('DELETED'); return p; },
+    () => { const p = structuredClone(scoped); p.scope.inventory_filters.campaigns.effective_status = ['PAUSED']; return p; },
+    () => { const p = structuredClone(scoped); p.scope.inventory_filters.adsets.excluded_statuses = []; return p; },
+    // DELETED row inside scoped inventory
+    () => { const p = structuredClone(scoped); p.resources.campaigns.rows[0].effective_status = 'DELETED'; return p; },
+    // Partial ad-level Insights while ads claims complete
+    () => { const p = structuredClone(scoped); p.insights[3].coverage = { status: 'partial', pagination_exhausted: false }; return p; },
+    // Partial ads while creatives / adsets / campaigns claim complete
+    () => { const p = structuredClone(scoped); p.resources.ads.status = 'partial'; p.resources.ads.pagination_exhausted = false; p.resources.ads.errors = [{ code: 'PAGE_LIMIT' }]; return p; },
+    // Missing parent adset while adsets claims complete
+    () => { const p = structuredClone(scoped); p.resources.adsets.rows = p.resources.adsets.rows.filter(r => r.id !== '2'); return p; },
+    // Missing parent campaign while campaigns claims complete
+    () => { const p = structuredClone(scoped); p.resources.campaigns.rows = p.resources.campaigns.rows.filter(r => r.id !== '1'); return p; },
+    // Missing referenced creative while creatives claims complete
+    () => { const p = structuredClone(scoped); p.resources.creatives.rows = []; return p; },
+    // Unreferenced creative under referenced_by_ads scope (both complete and partial)
+    () => { const p = structuredClone(scoped); p.resources.creatives.rows.push({ id: '999', account_id: '123' }); return p; },
+    () => { const p = structuredClone(scoped); p.resources.creatives.status = 'partial'; p.resources.creatives.pagination_exhausted = false; p.resources.creatives.errors = [{ code: 'PAGE_LIMIT' }]; p.resources.creatives.rows.push({ id: '999', account_id: '123' }); return p; },
+  ];
+  for (const makeBad of badFilters) {
+    assert.throws(() => saveSnapshot(root, makeBad()), /active_or_spent/);
+  }
+
+  // Provider/workspace interoperability: when a retained ad's parent adset was excluded (DELETED),
+  // marking adsets partial (MISSING_PARENT_ENTITY) and campaigns partial (CHILD_INVENTORY_INCOMPLETE)
+  // saves cleanly as a partial snapshot instead of rejecting publication.
+  const deletedParent = structuredClone(scoped);
+  deletedParent.source.finished_at = '2026-10-01T00:05:00Z';
+  deletedParent.resources.adsets.rows = deletedParent.resources.adsets.rows.filter(r => r.id !== '2');
+  deletedParent.resources.adsets.status = 'partial';
+  deletedParent.resources.adsets.pagination_exhausted = false;
+  deletedParent.resources.adsets.errors = [{ code: 'MISSING_PARENT_ENTITY', message: 'Parent adset excluded.' }];
+  deletedParent.resources.campaigns.status = 'partial';
+  deletedParent.resources.campaigns.pagination_exhausted = false;
+  deletedParent.resources.campaigns.errors = [{ code: 'CHILD_INVENTORY_INCOMPLETE', message: 'Child adsets incomplete.' }];
+  const savedPartialParent = saveSnapshot(root, deletedParent);
+  assert.equal(savedPartialParent.status, 'partial');
+
+  // applyScopedCoverage preserves non-exhausted status even with empty errors and always produces valid envelopes.
+  const nonExhausted = structuredClone(scoped);
+  nonExhausted.resources.ads.status = 'partial';
+  nonExhausted.resources.ads.pagination_exhausted = false;
+  nonExhausted.resources.ads.errors = [];
+  applyScopedCoverage(nonExhausted.resources, nonExhausted.insights);
+  assert.equal(nonExhausted.resources.ads.status, 'partial');
+  assert.equal(nonExhausted.resources.creatives.status, 'partial');
+  assert.equal(nonExhausted.resources.adsets.status, 'partial');
+  assert.equal(nonExhausted.resources.campaigns.status, 'partial');
+  assert.equal(validateCollection(nonExhausted).valid, true);
 });

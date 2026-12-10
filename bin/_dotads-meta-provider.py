@@ -68,6 +68,12 @@ RESOURCE_STATUSES = {
     "ads": ("ACTIVE", "ADSET_PAUSED", "ARCHIVED", "CAMPAIGN_PAUSED", "DISAPPROVED", "IN_PROCESS",
             "PAUSED", "PENDING_BILLING_INFO", "PENDING_REVIEW", "PREAPPROVED", "WITH_ISSUES"),
 }
+ACTIVE_RESOURCE_STATUSES = {
+    "campaigns": ("ACTIVE", "IN_PROCESS", "WITH_ISSUES"),
+    "adsets": ("ACTIVE", "IN_PROCESS", "WITH_ISSUES"),
+    "ads": ("ACTIVE", "IN_PROCESS", "WITH_ISSUES", "PENDING_REVIEW", "PENDING_BILLING_INFO", "PREAPPROVED"),
+}
+INVENTORY_SCOPES = ("all", "active_or_spent")
 INSIGHT_FIELDS = ("account_id", "account_name", "account_currency", "date_start", "date_stop",
                   "spend", "impressions", "reach", "frequency", "clicks", "inline_link_clicks",
                   "outbound_clicks", "actions", "action_values", "purchase_roas", "website_purchase_roas",
@@ -116,10 +122,11 @@ def date_value(value):
 def validate(request):
     require(isinstance(request, dict), "Request must be a JSON object.")
     require(not set(request) - {"operation", "account_id", "since", "until", "date_preset", "levels",
-                               "breakdowns", "attribution", "action_report_time", "max_pages", "metric_profile"},
+                               "breakdowns", "attribution", "action_report_time", "max_pages", "metric_profile",
+                               "inventory_scope", "entity_ids", "scan_active_edges"},
             "Request contains unsupported parameters.")
     operation = request.get("operation")
-    require(operation in ("accounts", "collect", "insights"), "Unsupported operation.")
+    require(operation in ("accounts", "collect", "insights", "resolve_entities"), "Unsupported operation.")
     result = copy.deepcopy(request)
     pages = result.setdefault("max_pages", 100)
     require(type(pages) is int and 1 <= pages <= 1000, "max_pages must be an integer from 1 to 1000.")
@@ -129,6 +136,31 @@ def validate(request):
     require(isinstance(result.get("account_id"), str) and
             re.fullmatch(r"act_[1-9]\d*", result["account_id"]) is not None,
             "account_id must be act_ followed by a positive numeric account ID.")
+    profile = result.get("metric_profile", "legacy")
+    require(isinstance(profile, str) and profile in METRIC_PROFILES, "metric_profile must be legacy or cpas_v1.")
+    if profile == "legacy":
+        result.pop("metric_profile", None)
+    if operation == "resolve_entities":
+        require(not set(request) - {"operation", "account_id", "entity_ids", "metric_profile", "max_pages", "scan_active_edges"},
+                "resolve_entities accepts only account_id, entity_ids, metric_profile, max_pages, and scan_active_edges.")
+        scan_edges = result.get("scan_active_edges", False)
+        require(type(scan_edges) is bool, "scan_active_edges must be boolean.")
+        result["scan_active_edges"] = scan_edges
+        raw_ids = result.get("entity_ids")
+        require(isinstance(raw_ids, dict) and not (set(raw_ids) - {"campaigns", "adsets", "ads"}),
+                "entity_ids must be an object with optional campaigns, adsets, ads arrays.")
+        normalized_ids = {}
+        for resource in ("campaigns", "adsets", "ads"):
+            values = raw_ids.get(resource, [])
+            require(isinstance(values, list) and len(values) <= 5000 and
+                    all(isinstance(v, str) and re.fullmatch(r"[1-9]\d*", v) for v in values) and
+                    len(set(values)) == len(values),
+                    f"entity_ids.{resource} must be a list of unique positive numeric IDs.")
+            normalized_ids[resource] = list(values)
+        result["entity_ids"] = normalized_ids
+        return result
+    require("entity_ids" not in request and "scan_active_edges" not in request,
+            "entity_ids and scan_active_edges are supported only for resolve_entities.")
     preset = result.get("date_preset")
     if preset is not None:
         require(operation == "insights" and isinstance(preset, str) and preset in DATE_PRESETS,
@@ -164,10 +196,13 @@ def validate(request):
                 len(set(windows)) == len(windows), "Attribution windows contain unsupported or repeated values.")
         require(not (attribution.get("use_account_attribution_setting") or attribution.get("use_unified_attribution_setting")),
                 "Explicit attribution windows cannot be combined with an attribution setting source.")
-    profile = result.get("metric_profile", "legacy")
-    require(isinstance(profile, str) and profile in METRIC_PROFILES, "metric_profile must be legacy or cpas_v1.")
-    if profile == "legacy":
-        result.pop("metric_profile", None)
+    inv_scope = result.get("inventory_scope", "all")
+    require(isinstance(inv_scope, str) and inv_scope in INVENTORY_SCOPES,
+            "inventory_scope must be all or active_or_spent.")
+    if inv_scope == "all":
+        result.pop("inventory_scope", None)
+    else:
+        require(operation == "collect", "inventory_scope is supported only for collect.")
     report_time = result.setdefault("action_report_time", "conversion")
     require(report_time in ("conversion", "impression", "mixed", "lifetime"), "Unsupported action_report_time.")
     return result
@@ -179,14 +214,23 @@ def utc_now():
 
 def planned_scope(request):
     """Canonical scope from a validated request; no SDK or environment access."""
-    if request["operation"] == "accounts":
+    if request["operation"] in ("accounts", "resolve_entities"):
         return {}
     scope = {key: copy.deepcopy(request[key]) for key in
              ("since", "until", "levels", "breakdowns", "attribution", "action_report_time")}
     scope["collection_contract_version"] = 1
-    scope["inventory_filters"] = ({resource: {"effective_status": list(RESOURCE_STATUSES[resource])}
-                                   if resource in RESOURCE_STATUSES else {} for resource in RESOURCE_FIELDS}
-                                  if request["operation"] == "collect" else {})
+    if request["operation"] == "collect" and request.get("inventory_scope") == "active_or_spent":
+        scope["inventory_scope"] = "active_or_spent"
+        scope["inventory_filters"] = {
+            **{resource: {"mode": "active_or_spent", "effective_status": list(ACTIVE_RESOURCE_STATUSES[resource]),
+                          "include_insight_entities": True, "excluded_statuses": ["DELETED"]}
+               for resource in ("campaigns", "adsets", "ads")},
+            "creatives": {"mode": "referenced_by_ads"},
+        }
+    else:
+        scope["inventory_filters"] = ({resource: {"effective_status": list(RESOURCE_STATUSES[resource])}
+                                       if resource in RESOURCE_STATUSES else {} for resource in RESOURCE_FIELDS}
+                                      if request["operation"] == "collect" else {})
     scope["inventory_fields"] = ({resource: list(fields)
                                   for resource, fields in inventory_fields(request.get("metric_profile", "legacy")).items()}
                                  if request["operation"] == "collect" else {})
@@ -245,7 +289,7 @@ def safe_error(error):
     return {"code": "PROVIDER_ERROR", "message": "Meta reporting failed without a valid response.", "retryable": False}
 
 
-def api_get(api, path, params, sleep):
+def api_get(api, path, params, sleep, reduce_on_payload=False):
     for attempt in range(ATTEMPTS):
         try:
             response = api.call("GET", path, params=copy.deepcopy(params))
@@ -262,7 +306,7 @@ def api_get(api, path, params, sleep):
             return body
         except Exception as error:
             detail = safe_error(error)
-            if detail.get("reduce_payload") and path[-1] == "adcreatives":
+            if detail.get("reduce_payload") and (reduce_on_payload or path[-1] == "adcreatives"):
                 detail["retryable"] = False
             if detail.get("retryable") and attempt < ATTEMPTS - 1:
                 sleep(2 ** attempt)
@@ -294,6 +338,10 @@ def row_identity(row, resource, account_id, query=None, currency=None):
         return account_record(row)["id"]
     if row.get("account_id") != account_id[4:]:
         raise ProviderError("ACCOUNT_MISMATCH", "A reporting row does not match the requested account.")
+    if resource == "ads" and isinstance(row.get("creative"), dict):
+        embedded_account = row["creative"].get("account_id")
+        if embedded_account is not None and embedded_account != account_id[4:]:
+            raise ProviderError("ACCOUNT_MISMATCH", "An embedded creative does not match the requested account.")
     required = [field for field in RESOURCE_REQUIRED_FIELDS[resource] if field != "account_id"] if not query else []
     if query:
         depth = LEVELS.index(query["level"])
@@ -320,19 +368,20 @@ def row_identity(row, resource, account_id, query=None, currency=None):
 
 
 def paginate(api, path, params, max_pages, resource, account_id=None, query=None, currency=None, sleep=time.sleep,
-             wanted_fields=None):
+             wanted_fields=None, allow_payload_reduction=False, exclude_deleted=False):
     rows, errors, seen_cursors, seen_rows = [], [], set(), set()
     reductions = []
     exhausted = False
+    can_reduce = resource == "creatives" or allow_payload_reduction
     for page_number in range(max_pages):
         try:
             while True:
                 try:
-                    body = api_get(api, path, params, sleep)
+                    body = api_get(api, path, params, sleep, reduce_on_payload=can_reduce)
                     break
                 except ProviderError as error:
                     limit = params.get("limit")
-                    if resource != "creatives" or not error.detail.get("reduce_payload") or type(limit) is not int or limit <= 1:
+                    if not can_reduce or not error.detail.get("reduce_payload") or type(limit) is not int or limit <= 1:
                         raise
                     smaller = 10 if limit > 10 else 1
                     reductions.append({"page": page_number + 1, "from": limit, "to": smaller,
@@ -343,6 +392,8 @@ def paginate(api, path, params, max_pages, resource, account_id=None, query=None
             for row in body["data"]:
                 try:
                     identity = row_identity(row, resource, account_id, query, currency)
+                    if exclude_deleted and resource in RESOURCE_STATUSES and row.get("effective_status") == "DELETED":
+                        continue
                     if identity in seen_rows:
                         raise ProviderError("DUPLICATE_ROW", "Meta repeated a reporting row in the same query.")
                     seen_rows.add(identity)
@@ -393,6 +444,380 @@ def redact(value, token=""):
     return value
 
 
+def fetch_node(api, node_id, fields, resource, account_id, sleep, wanted_fields=None, reduce_on_payload=False):
+    row = api_get(api, (node_id,), {"fields": list(fields)}, sleep, reduce_on_payload=reduce_on_payload)
+    if not isinstance(row, dict):
+        raise ProviderError("INVALID_ROW", "Meta returned a node that is not an object.")
+    row_identity(row, resource, account_id)
+    if row.get("id") != node_id:
+        raise ProviderError("INVALID_ROW", "Meta returned a node with a different entity ID.")
+    if resource in RESOURCE_STATUSES and row.get("effective_status") == "DELETED":
+        return None
+    wanted = {field.split("{", 1)[0] for field in (wanted_fields or fields)}
+    return {key: value for key, value in row.items() if key in wanted}
+
+
+def _collect_insights(api, account_id, account, request, sleep, throttled, skipped, limited):
+    insights = []
+    for level in request["levels"]:
+        fields = list(INSIGHT_FIELDS) + list(METRIC_PROFILES[request.get("metric_profile", "legacy")])
+        for entity in LEVELS[1:LEVELS.index(level) + 1]:
+            fields.extend((entity + "_id", entity + "_name"))
+        query = {"account_id": account_id, "since": request["since"], "until": request["until"],
+                 "level": level, "fields": fields, "breakdowns": request["breakdowns"], "time_increment": "all_days",
+                 "attribution": request["attribution"], "action_report_time": request["action_report_time"]}
+        params = {"fields": fields, "level": level, "breakdowns": request["breakdowns"], "time_increment": "all_days",
+                  "limit": PAGE_SIZE, "action_report_time": request["action_report_time"], **request["attribution"]}
+        if request.get("date_preset"):
+            query["date_preset"] = params["date_preset"] = request["date_preset"]
+        else:
+            params["time_range"] = {"since": request["since"], "until": request["until"]}
+        result = skipped() if throttled else paginate(
+            api, (account_id, "insights"), params, request["max_pages"], "insights",
+            account_id=account_id, query=query, currency=account["currency"], sleep=sleep)
+        throttled = throttled or limited(result)
+        insights.append({"query": query, "coverage": {key: result[key] for key in ("status", "pagination_exhausted")},
+                         "rows": result["rows"], "errors": result["errors"]})
+    return insights, throttled
+
+
+def _finalize_scoped_resource(result, query, dependencies=()):
+    errors = result["errors"]
+    rows = result["rows"]
+    already_skipped = any(error.get("code") == "RATE_LIMITED_SKIPPED" for error in errors)
+    if not already_skipped:
+        for ok, code, message in dependencies:
+            if not ok:
+                errors.append({"code": code, "message": message})
+                result["pagination_exhausted"] = False
+    if any(error.get("rate_limited") or error.get("code") in ("RATE_LIMITED_SKIPPED", "PAGE_LIMIT", "TRANSPORT_ERROR")
+           for error in errors):
+        result["pagination_exhausted"] = False
+    incomplete = bool(errors) or not result["pagination_exhausted"]
+    result["status"] = "partial" if rows and incomplete else "unavailable" if incomplete else "complete"
+    result["query"] = query
+    result["observed_fields"] = sorted({key for row in rows for key in row})
+    return result
+
+
+def _is_complete(result):
+    return result["status"] == "complete" and result["pagination_exhausted"] is True
+
+
+def _fetch_edge_with_core_fallback(api, account_id, resource, edge, params, max_pages, fields, sleep, limited,
+                                   allow_payload_reduction=False, exclude_deleted=False):
+    result = paginate(api, (account_id, edge), params, max_pages, resource, account_id=account_id, sleep=sleep,
+                      wanted_fields=list(fields), allow_payload_reduction=allow_payload_reduction,
+                      exclude_deleted=exclude_deleted)
+    throttled = limited(result)
+    fetched_fields = list(fields)
+    if not throttled and not result["rows"] and any(error.get("api_code") in (100, 200) for error in result["errors"]):
+        fetched_fields = list(RESOURCE_REQUIRED_FIELDS[resource])
+        core = paginate(api, (account_id, edge), {**params, "fields": fetched_fields}, max_pages, resource,
+                        account_id=account_id, sleep=sleep, wanted_fields=list(fields), exclude_deleted=exclude_deleted)
+        core["errors"] = result["errors"] + core["errors"]
+        core["status"] = "partial" if core["rows"] else "unavailable"
+        result = core
+        throttled = limited(result)
+    return result, fetched_fields, throttled
+
+
+def _fetch_node_with_fallback(api, node_id, resource, account_id, fields, sleep, fetched_fields, errors,
+                              expand_inline=False, expanded_fields=None):
+    """Fetch a single node with bounded inline-creative and core-field fallbacks.
+    Returns (row, was_expanded, fallback_creative_id, rate_limited).
+    """
+    req_fields = expanded_fields if (expand_inline and expanded_fields) else fields
+    try:
+        row = fetch_node(api, node_id, req_fields, resource, account_id, sleep,
+                         wanted_fields=fields, reduce_on_payload=bool(expand_inline and expanded_fields))
+        return row, bool(row is not None and expand_inline and expanded_fields), None, False
+    except ProviderError as error:
+        if error.detail.get("rate_limited"):
+            errors.append(error.detail)
+            return None, False, None, True
+        if expand_inline and expanded_fields and (error.detail.get("reduce_payload") or error.detail.get("api_code") in (100, 200)):
+            try:
+                row = fetch_node(api, node_id, fields, resource, account_id, sleep, wanted_fields=fields)
+                cid = row["creative"]["id"] if (row and isinstance(row.get("creative"), dict) and row["creative"].get("id")) else None
+                return row, False, cid, False
+            except ProviderError as plain_error:
+                error = plain_error
+                if error.detail.get("rate_limited"):
+                    errors.append(error.detail)
+                    return None, False, None, True
+        if error.detail.get("api_code") in (100, 200):
+            errors.append(error.detail)
+            core_fields = list(RESOURCE_REQUIRED_FIELDS[resource])
+            try:
+                core_row = fetch_node(api, node_id, core_fields, resource, account_id, sleep, wanted_fields=fields)
+                if core_row is not None:
+                    fetched_fields[:] = core_fields
+                return core_row, False, None, False
+            except ProviderError as core_error:
+                errors.append(core_error.detail)
+                return None, False, None, bool(core_error.detail.get("rate_limited"))
+        errors.append(error.detail)
+        return None, False, None, False
+
+
+def _collect_scoped_inventory(api, account_id, request, target_ids, incomplete_insight_levels, sleep, throttled,
+                              skipped, limited, scan_active_edges=True):
+    profile = request.get("metric_profile", "legacy")
+    fields_by_resource = inventory_fields(profile)
+
+    def fetch_missing_nodes(resource, result, missing_ids, fields, fetched_fields, expand_inline=False,
+                            expanded_fields=None):
+        nonlocal throttled
+        seen_ids = {row["id"] for row in result["rows"]}
+        expanded_ids, fallback_cids = set(), set()
+        for node_id in sorted(missing_ids - seen_ids):
+            if throttled:
+                result["errors"].append(skipped()["errors"][0])
+                result["pagination_exhausted"] = False
+                break
+            row, was_expanded, fallback_cid, rate_limited = _fetch_node_with_fallback(
+                api, node_id, resource, account_id, fields, sleep, fetched_fields, result["errors"],
+                expand_inline=expand_inline, expanded_fields=expanded_fields)
+            if rate_limited:
+                throttled = True
+                result["pagination_exhausted"] = False
+            if row is not None:
+                result["rows"].append(row)
+                seen_ids.add(row["id"])
+                if was_expanded:
+                    expanded_ids.add(row["id"])
+                if fallback_cid:
+                    fallback_cids.add(fallback_cid)
+        return expanded_ids, fallback_cids
+
+    def empty_result():
+        return {"status": "complete", "pagination_exhausted": True, "rows": [], "errors": []}
+
+    def scoped_query(resource, fields, fetched_fields, limit, extra_count, edge=None):
+        query = {"account_id": account_id, "edge": edge or resource, "inventory_scope": "active_or_spent",
+                 "fields": list(fields), "fetched_fields": list(fetched_fields), "requested_extra_ids": extra_count}
+        if resource in ACTIVE_RESOURCE_STATUSES:
+            query["excluded_statuses"] = ["DELETED"]
+            if scan_active_edges:
+                query["effective_status"] = list(ACTIVE_RESOURCE_STATUSES[resource])
+                query["limit"] = limit
+        return query
+
+    # 1. Ads + inline creative expansion (avoids scanning lifetime /act_<id>/adcreatives).
+    ads_fields = list(fields_by_resource["ads"])
+    creative_fields = list(fields_by_resource["creatives"])
+    expanded_ads_fields = [f"creative{{{','.join(creative_fields)}}}" if field == "creative{id}" else field
+                           for field in ads_fields]
+    ads_fetched = list(ads_fields)
+    expand_inline = True
+    ads_limit = 25
+    expanded_ad_ids, fallback_creative_ids = set(), set()
+    if throttled:
+        ads_res = _finalize_scoped_resource(skipped(), scoped_query("ads", ads_fields, ads_fetched, ads_limit, 0))
+        creatives_res = _finalize_scoped_resource(
+            skipped(),
+            {"account_id": account_id, "edge": "ads.creative", "inventory_scope": "active_or_spent",
+             "fields": creative_fields, "fetched_fields": list(creative_fields), "referenced_creative_ids": 0},
+        )
+    else:
+        if scan_active_edges:
+            ads_params = {"fields": expanded_ads_fields, "limit": 25, "effective_status": list(ACTIVE_RESOURCE_STATUSES["ads"])}
+            ads_res = paginate(api, (account_id, "ads"), ads_params, request["max_pages"], "ads",
+                               account_id=account_id, sleep=sleep, wanted_fields=ads_fields,
+                               allow_payload_reduction=True, exclude_deleted=True)
+            throttled = throttled or limited(ads_res)
+            hit_reduce = any(error.get("reduce_payload") for error in ads_res["errors"])
+            hit_denied = not ads_res["rows"] and any(error.get("api_code") in (100, 200) for error in ads_res["errors"])
+            if not throttled and (hit_denied or hit_reduce):
+                # Retry active ads without inline creative expansion before falling back to core ad fields.
+                prior_rows = list(ads_res["rows"])
+                prior_non_fallback_errors = [
+                    error for error in ads_res["errors"]
+                    if not (error.get("reduce_payload") or (hit_denied and error.get("api_code") in (100, 200)))
+                ]
+                prior_reductions = ads_res.get("page_size_reductions")
+                if prior_rows:
+                    expanded_ad_ids.update(row["id"] for row in prior_rows)
+                expand_inline = False
+                ads_limit = PAGE_SIZE
+                plain_params = {"fields": ads_fields, "limit": PAGE_SIZE, "effective_status": list(ACTIVE_RESOURCE_STATUSES["ads"])}
+                plain_res, ads_fetched, edge_throttled = _fetch_edge_with_core_fallback(
+                    api, account_id, "ads", "ads", plain_params, request["max_pages"], ads_fields, sleep, limited,
+                    exclude_deleted=True)
+                throttled = throttled or edge_throttled
+                seen_ids = {row["id"] for row in prior_rows}
+                merged_rows = prior_rows + [row for row in plain_res["rows"] if row["id"] not in seen_ids]
+                merged_errors = prior_non_fallback_errors + plain_res["errors"]
+                merged_exhausted = (not prior_non_fallback_errors) and plain_res["pagination_exhausted"]
+                incomplete = bool(merged_errors) or not merged_exhausted
+                ads_res = {
+                    "status": "partial" if merged_rows and incomplete else "unavailable" if incomplete else "complete",
+                    "pagination_exhausted": merged_exhausted,
+                    "rows": merged_rows,
+                    "errors": merged_errors,
+                    **({"page_size_reductions": prior_reductions} if prior_reductions else {}),
+                }
+        else:
+            ads_res = empty_result()
+        if expand_inline:
+            expanded_ad_ids.update(row["id"] for row in ads_res["rows"])
+        missing_ads = set(target_ids["ads"]) - {row["id"] for row in ads_res["rows"]}
+        node_expanded, node_fallback_cids = fetch_missing_nodes(
+            "ads", ads_res, missing_ads, ads_fields, ads_fetched,
+            expand_inline=expand_inline, expanded_fields=expanded_ads_fields)
+        expanded_ad_ids.update(node_expanded)
+        fallback_creative_ids.update(node_fallback_cids)
+
+        # Extract embedded creatives and normalize ad.creative back to {"id": ...}.
+        creatives_rows, creatives_errors = [], []
+        seen_creative_ids, referenced_creative_ids = set(), set()
+        creative_wanted = {field.split("{", 1)[0] for field in creative_fields}
+        for ad_row in ads_res["rows"]:
+            raw_creative = ad_row.get("creative")
+            if not isinstance(raw_creative, dict):
+                continue
+            cid = raw_creative.get("id")
+            if not isinstance(cid, str) or not re.fullmatch(r"[1-9]\d*", cid):
+                continue
+            referenced_creative_ids.add(cid)
+            ad_row["creative"] = {"id": cid}
+            if ad_row["id"] in expanded_ad_ids:
+                if cid in seen_creative_ids:
+                    continue
+                c_row = {key: value for key, value in raw_creative.items() if key in creative_wanted}
+                if c_row.get("account_id") is None:
+                    c_row["account_id"] = account_id[4:]
+                try:
+                    row_identity(c_row, "creatives", account_id)
+                    seen_creative_ids.add(cid)
+                    creatives_rows.append(c_row)
+                except ProviderError as error:
+                    seen_creative_ids.add(cid)
+                    if len(creatives_errors) < 100:
+                        creatives_errors.append(error.detail)
+            else:
+                if cid in seen_creative_ids:
+                    continue
+                fallback_creative_ids.add(cid)
+
+        # Fetch any creatives that could not be expanded inline.
+        creatives_fetched = list(creative_fields)
+        used_node_fallback = bool(fallback_creative_ids - seen_creative_ids)
+        for cid in sorted(fallback_creative_ids - seen_creative_ids):
+            if throttled:
+                creatives_errors.append(skipped()["errors"][0])
+                break
+            c_row, _, _, rate_limited = _fetch_node_with_fallback(
+                api, cid, "creatives", account_id, creative_fields, sleep, creatives_fetched, creatives_errors)
+            if rate_limited:
+                throttled = True
+            if c_row is not None:
+                seen_creative_ids.add(cid)
+                creatives_rows.append(c_row)
+
+        ads_deps = [(not ("ad" in incomplete_insight_levels), "UPSTREAM_INSIGHTS_INCOMPLETE",
+                     "Scoped ads inventory could not verify all spent ads because ad-level Insights was incomplete.")] if scan_active_edges else ()
+        _finalize_scoped_resource(
+            ads_res,
+            scoped_query("ads", ads_fields, ads_fetched, ads_limit, len(missing_ads),
+                         edge="ads" if scan_active_edges else "ad_nodes"),
+            dependencies=ads_deps,
+        )
+        missing_creatives = referenced_creative_ids - {row["id"] for row in creatives_rows}
+        creatives_res = _finalize_scoped_resource(
+            {"status": "complete", "pagination_exhausted": True, "rows": creatives_rows, "errors": creatives_errors},
+            {"account_id": account_id,
+             "edge": "creative_nodes" if (used_node_fallback and not expand_inline) else "ads.creative",
+             "inventory_scope": "active_or_spent", "fields": creative_fields, "fetched_fields": creatives_fetched,
+             "referenced_creative_ids": len(referenced_creative_ids)},
+            dependencies=[
+                (_is_complete(ads_res), "PARENT_ADS_INCOMPLETE",
+                 "Creatives were resolved only from incomplete ads inventory."),
+                (not missing_creatives, "MISSING_REFERENCED_CREATIVE",
+                 "One or more retained ads reference a creative that was excluded or unavailable."),
+            ],
+        )
+
+    def collect_edge_and_missing(resource, needed_ids, dependencies, required_parent_ids=()):
+        nonlocal throttled
+        fields = list(fields_by_resource[resource])
+        fetched = list(fields)
+        if throttled:
+            return _finalize_scoped_resource(
+                skipped(), scoped_query(resource, fields, fetched, PAGE_SIZE, 0,
+                                        edge=resource if scan_active_edges else f"{resource[:-1]}_nodes"))
+        if scan_active_edges:
+            params = {"fields": fields, "limit": PAGE_SIZE, "effective_status": list(ACTIVE_RESOURCE_STATUSES[resource])}
+            res, fetched, edge_throttled = _fetch_edge_with_core_fallback(
+                api, account_id, resource, resource, params, request["max_pages"], fields, sleep, limited,
+                exclude_deleted=True)
+            throttled = throttled or edge_throttled
+        else:
+            res = empty_result()
+        missing = needed_ids - {row["id"] for row in res["rows"]}
+        fetch_missing_nodes(resource, res, missing, fields, fetched)
+        present_ids = {row["id"] for row in res["rows"]}
+        missing_parents = set(required_parent_ids) - present_ids
+        all_deps = list(dependencies)
+        if missing_parents:
+            all_deps.append((False, "MISSING_PARENT_ENTITY",
+                             f"One or more retained child rows reference a {resource[:-1]} that was excluded or unavailable."))
+        return _finalize_scoped_resource(
+            res,
+            scoped_query(resource, fields, fetched, PAGE_SIZE, len(missing),
+                         edge=resource if scan_active_edges else f"{resource[:-1]}_nodes"),
+            dependencies=all_deps,
+        )
+
+    # 2. Ad sets (active + observed in Insights + parents of fetched ads).
+    child_adset_ids = {row["adset_id"] for row in ads_res["rows"] if row.get("adset_id")}
+    needed_adsets = set(target_ids["adsets"]) | child_adset_ids
+    adset_deps = [
+        (not ({"adset", "ad"} & incomplete_insight_levels), "UPSTREAM_INSIGHTS_INCOMPLETE",
+         "Scoped adsets inventory could not verify all spent ad sets because Insights was incomplete."),
+        (_is_complete(ads_res), "CHILD_INVENTORY_INCOMPLETE",
+         "Scoped adsets inventory could not verify all parent ad sets because ads inventory was incomplete."),
+    ] if scan_active_edges else [
+        (_is_complete(ads_res), "CHILD_INVENTORY_INCOMPLETE",
+         "Delta adsets resolution could not verify all parent ad sets because delta ads resolution was incomplete."),
+    ]
+    adsets_res = collect_edge_and_missing("adsets", needed_adsets, adset_deps, required_parent_ids=child_adset_ids)
+
+    # 3. Campaigns (active + observed in Insights + parents of fetched ad sets and ads).
+    child_campaign_ids = ({row["campaign_id"] for row in adsets_res["rows"] if row.get("campaign_id")} |
+                          {row["campaign_id"] for row in ads_res["rows"] if row.get("campaign_id")})
+    needed_campaigns = set(target_ids["campaigns"]) | child_campaign_ids
+    campaign_deps = [
+        (not ({"campaign", "adset", "ad"} & incomplete_insight_levels), "UPSTREAM_INSIGHTS_INCOMPLETE",
+         "Scoped campaigns inventory could not verify all spent campaigns because Insights was incomplete."),
+        (_is_complete(adsets_res) and _is_complete(ads_res), "CHILD_INVENTORY_INCOMPLETE",
+         "Scoped campaigns inventory could not verify all parent campaigns because child inventory was incomplete."),
+    ] if scan_active_edges else [
+        (_is_complete(adsets_res) and _is_complete(ads_res), "CHILD_INVENTORY_INCOMPLETE",
+         "Delta campaigns resolution could not verify all parent campaigns because child resolution was incomplete."),
+    ]
+    campaigns_res = collect_edge_and_missing("campaigns", needed_campaigns, campaign_deps, required_parent_ids=child_campaign_ids)
+
+    return {"campaigns": campaigns_res, "adsets": adsets_res, "ads": ads_res, "creatives": creatives_res}, throttled
+
+
+def _collect_active_or_spent(api, account_id, request, insights, sleep, throttled, skipped, limited):
+    insight_ids = {"campaigns": set(), "adsets": set(), "ads": set()}
+    incomplete_insight_levels = set()
+    for envelope in insights:
+        cov = envelope["coverage"]
+        if cov["status"] != "complete" or not cov["pagination_exhausted"]:
+            incomplete_insight_levels.add(envelope["query"]["level"])
+        for row in envelope["rows"]:
+            for resource, key in (("campaigns", "campaign_id"), ("adsets", "adset_id"), ("ads", "ad_id")):
+                value = row.get(key)
+                if isinstance(value, str) and re.fullmatch(r"[1-9]\d*", value):
+                    insight_ids[resource].add(value)
+    return _collect_scoped_inventory(api, account_id, request, insight_ids, incomplete_insight_levels, sleep, throttled,
+                                     skipped, limited, scan_active_edges=True)
+
+
 def run(request, api=None, sdk_version=None, sleep=time.sleep):
     request = validate(request)
     started = utc_now()
@@ -424,53 +849,36 @@ def run(request, api=None, sdk_version=None, sleep=time.sleep):
 
         def limited(result):
             return any(error.get("rate_limited") for error in result["errors"])
-        if request["operation"] == "collect":
-            for resource, fields in inventory_fields(request.get("metric_profile", "legacy")).items():
-                edge = "adcreatives" if resource == "creatives" else resource
-                # Full creative payloads at 100 rows fail with "reduce the amount of data".
-                params = {"fields": list(fields), "limit": 25 if resource == "creatives" else PAGE_SIZE}
-                if resource in RESOURCE_STATUSES:
-                    params["effective_status"] = list(RESOURCE_STATUSES[resource])
-                result = skipped() if throttled else paginate(api, (account_id, edge), params, request["max_pages"],
-                                                              resource, account_id=account_id, sleep=sleep,
-                                                              wanted_fields=list(fields))
-                throttled = throttled or limited(result)
-                fetched_fields = list(fields)
-                # A denied optional field must not discard an accessible core inventory.
-                # This bounded fallback stays partial; it cannot satisfy the full field request.
-                if not throttled and not result["rows"] and any(error.get("api_code") in (100, 200) for error in result["errors"]):
-                    fetched_fields = list(RESOURCE_REQUIRED_FIELDS[resource])
-                    core = paginate(api, (account_id, edge), {**params, "fields": fetched_fields},
-                                    request["max_pages"], resource, account_id=account_id, sleep=sleep,
-                                    wanted_fields=list(fields))
-                    core["errors"] = result["errors"] + core["errors"]
-                    core["status"] = "partial" if core["rows"] else "unavailable"
-                    result = core
-                    throttled = limited(result)
-                result["query"] = {"account_id": account_id, "edge": edge, **params, "fetched_fields": fetched_fields}
-                if resource in RESOURCE_STATUSES:
-                    result["query"]["excluded_statuses"] = ["DELETED"]
-                result["observed_fields"] = sorted({key for row in result["rows"] for key in row})
-                response["resources"][resource] = result
-        for level in request["levels"]:
-            fields = list(INSIGHT_FIELDS) + list(METRIC_PROFILES[request.get("metric_profile", "legacy")])
-            for entity in LEVELS[1:LEVELS.index(level) + 1]:
-                fields.extend((entity + "_id", entity + "_name"))
-            query = {"account_id": account_id, "since": request["since"], "until": request["until"],
-                     "level": level, "fields": fields, "breakdowns": request["breakdowns"], "time_increment": "all_days",
-                     "attribution": request["attribution"], "action_report_time": request["action_report_time"]}
-            params = {"fields": fields, "level": level, "breakdowns": request["breakdowns"], "time_increment": "all_days",
-                      "limit": PAGE_SIZE, "action_report_time": request["action_report_time"], **request["attribution"]}
-            if request.get("date_preset"):
-                query["date_preset"] = params["date_preset"] = request["date_preset"]
-            else:
-                params["time_range"] = {"since": request["since"], "until": request["until"]}
-            result = skipped() if throttled else paginate(
-                api, (account_id, "insights"), params, request["max_pages"], "insights",
-                account_id=account_id, query=query, currency=account["currency"], sleep=sleep)
-            throttled = throttled or limited(result)
-            response["insights"].append({"query": query, "coverage": {key: result[key] for key in ("status", "pagination_exhausted")},
-                                         "rows": result["rows"], "errors": result["errors"]})
+
+        if request["operation"] == "resolve_entities":
+            response["resources"], throttled = _collect_scoped_inventory(
+                api, account_id, request,
+                {k: set(v) for k, v in request["entity_ids"].items()},
+                set(), sleep, throttled, skipped, limited, scan_active_edges=request["scan_active_edges"])
+        elif request["operation"] == "collect" and request.get("inventory_scope") == "active_or_spent":
+            response["insights"], throttled = _collect_insights(api, account_id, account, request, sleep, throttled, skipped, limited)
+            response["resources"], throttled = _collect_active_or_spent(
+                api, account_id, request, response["insights"], sleep, throttled, skipped, limited)
+        else:
+            if request["operation"] == "collect":
+                for resource, fields in inventory_fields(request.get("metric_profile", "legacy")).items():
+                    edge = "adcreatives" if resource == "creatives" else resource
+                    # Full creative payloads at 100 rows fail with "reduce the amount of data".
+                    params = {"fields": list(fields), "limit": 25 if resource == "creatives" else PAGE_SIZE}
+                    if resource in RESOURCE_STATUSES:
+                        params["effective_status"] = list(RESOURCE_STATUSES[resource])
+                    if throttled:
+                        result, fetched_fields = skipped(), list(fields)
+                    else:
+                        result, fetched_fields, edge_throttled = _fetch_edge_with_core_fallback(
+                            api, account_id, resource, edge, params, request["max_pages"], fields, sleep, limited)
+                        throttled = throttled or edge_throttled
+                    result["query"] = {"account_id": account_id, "edge": edge, **params, "fetched_fields": fetched_fields}
+                    if resource in RESOURCE_STATUSES:
+                        result["query"]["excluded_statuses"] = ["DELETED"]
+                    result["observed_fields"] = sorted({key for row in result["rows"] for key in row})
+                    response["resources"][resource] = result
+            response["insights"], throttled = _collect_insights(api, account_id, account, request, sleep, throttled, skipped, limited)
         if throttled:
             source["rate_limited"] = True
     source["finished_at"] = utc_now()

@@ -376,18 +376,22 @@ Subcommands:
       Scaffold brand.json, campaigns/sample-campaign.json, media/, memory/, and .gitignore.
       Bare names remain supported for legacy campaign drafts.
 
-  accounts [--local] [--token-env <KEY>] [--json]
+  accounts [--local] [--token-env <KEY>] [--timeout <sec>] [--json]
       Discover accessible accounts read-only, or list local account workspaces offline.
 
   sync --account <act_id> --since <YYYY-MM-DD> --until <YYYY-MM-DD>
        [--levels account,campaign,adset,ad] [--breakdowns age,gender]
        [--attribution <json>] [--action-report-time conversion|impression|mixed]
+       [--metric-profile legacy|cpas_v1] [--inventory-scope all|active_or_spent]
        [--input <collection.json>] [--existing-directory <path>]
-       [--token-env <KEY>] [--max-pages <n>] [--json]
+       [--token-env <KEY>] [--max-pages <n>] [--timeout <sec>] [--json]
       Save scoped inventory/Insights snapshots. --input imports an authorized export offline.
+      Use --inventory-scope active_or_spent on large accounts to pull active/in-flight objects,
+      entities observed in Insights for the range, and only their referenced creatives.
 
   history --account <act_id> [--as-of <ISO-UTC>] [--plan]
-          [--input-dir <authorized-exports>] [--token-env <KEY>] [--max-pages <n>] [--json]
+          [--metric-profile legacy|cpas_v1] [--inventory-scope all|active_or_spent]
+          [--input-dir <authorized-exports>] [--token-env <KEY>] [--max-pages <n>] [--timeout <sec>] [--json]
       Plan offline or collect four account-timezone windows (yesterday, 7d, 30d, this month) read-only; imports use period-key.json files.
       Adds account-scoped observational learning. Partial history exits 2 and retains prior complete evidence.
 
@@ -432,7 +436,7 @@ Subcommands:
       Maintain per-brand Meta Ads intelligence & unit-economics memory in memory/ads-memory.json
       and memory/MEMORY.md (learn from 1st-party data, competitor references, outsource, and audits).
 
-  analyze [<insights.json>] [--pull] [--date-preset <preset>] [--purchase-basis placed|delivered] [--delivery-rate <0..1>] [--brand <brand.json>] [--record-memory] [--json]
+  analyze [<insights.json>] [--pull] [--date-preset <preset>] [--purchase-basis placed|delivered] [--delivery-rate <0..1>] [--brand <brand.json>] [--timeout <sec>] [--record-memory] [--json]
       Report observational conversion/creative diagnostics with explicit order and cost bases,
       estimated contribution after ads (not net profit), and unknown/invalid-data qualification,
       with diagnostic candidates and deduplicated insight capture; emits no mutation commands.
@@ -537,8 +541,87 @@ function providerPlan(request, tokenKey) {
   try { return JSON.parse(planned.stdout); } catch { throw new Error("Provider planning returned an invalid JSON envelope."); }
 }
 
-function collectProvider(request, tokenKey) {
+const DEFAULT_PROVIDER_TIMEOUT_SECONDS = 600;
+const MAX_PROVIDER_TIMEOUT_SECONDS = 3600;
+const PROVIDER_ERROR_CODES = new Set([
+  "INVALID_REQUEST", "AUTH_REQUIRED", "SDK_UNAVAILABLE", "API_ERROR", "HTTP_ERROR",
+  "TRANSPORT_ERROR", "MALFORMED_RESPONSE", "MALFORMED_PAGING", "PAGINATION_LOOP",
+  "PAGE_LIMIT", "ACCOUNT_MISMATCH", "ACCOUNT_CONTEXT_UNAVAILABLE", "GRAIN_MISMATCH",
+  "CURRENCY_MISMATCH", "DATE_MISMATCH", "INVALID_ROW", "DUPLICATE_ROW",
+  "RATE_LIMITED_SKIPPED", "PROVIDER_ERROR",
+]);
+
+const RESOLVER_REQUIRED_IDS = {
+  campaigns: ["id"],
+  adsets: ["id", "campaign_id"],
+  ads: ["id", "campaign_id", "adset_id"],
+  creatives: ["id"],
+};
+
+function hasRateLimitError(resources) {
+  return ["campaigns", "adsets", "ads", "creatives"].some((name) =>
+    (resources?.[name]?.errors || []).some((err) => err?.rate_limited === true || err?.code === "RATE_LIMITED_SKIPPED"),
+  );
+}
+
+function validateResolvedEntitiesResponse(data, expectedAccountId) {
+  if (!data || typeof data !== "object" || data.schema_version !== 1 || data.account?.id !== expectedAccountId ||
+      !data.source || typeof data.source !== "object" || Array.isArray(data.source) ||
+      ["kind", "sdk_version", "api_version"].some((key) => typeof data.source[key] !== "string" || !data.source[key].trim()) ||
+      ["started_at", "finished_at"].some((key) => typeof data.source[key] !== "string" || !Number.isFinite(Date.parse(data.source[key]))) ||
+      Date.parse(data.source.finished_at) < Date.parse(data.source.started_at) ||
+      (data.source.rate_limited !== undefined && typeof data.source.rate_limited !== "boolean") ||
+      !data.resources || typeof data.resources !== "object" || Array.isArray(data.resources)) {
+    throw new Error("Meta SDK entity resolver returned an invalid response envelope.");
+  }
+  const numericAccount = expectedAccountId.slice(4);
+  for (const name of ["campaigns", "adsets", "ads", "creatives"]) {
+    const res = data.resources[name];
+    if (!res || typeof res !== "object" || !["complete", "partial", "unavailable"].includes(res.status) ||
+        typeof res.pagination_exhausted !== "boolean" || !Array.isArray(res.rows) || !Array.isArray(res.errors) ||
+        (res.status === "complete" && (!res.pagination_exhausted || res.errors.length > 0)) ||
+        (res.status !== "complete" && res.pagination_exhausted && res.errors.length === 0)) {
+      throw new Error(`Meta SDK entity resolver returned an invalid ${name} resource envelope.`);
+    }
+    for (const err of res.errors) {
+      if (!err || typeof err !== "object" || Array.isArray(err) || typeof err.code !== "string" || !err.code.trim()) {
+        throw new Error(`Meta SDK entity resolver returned an invalid ${name} error entry.`);
+      }
+    }
+    const seenIds = new Set();
+    const requiredIds = RESOLVER_REQUIRED_IDS[name];
+    for (const row of res.rows) {
+      if (!row || typeof row !== "object" || Array.isArray(row) ||
+          (row.account_id !== expectedAccountId && row.account_id !== numericAccount) ||
+          requiredIds.some((field) => typeof row[field] !== "string" || !/^[1-9]\d*$/.test(row[field]))) {
+        throw new Error(`Meta SDK entity resolver returned an invalid or cross-account ${name} row.`);
+      }
+      if (seenIds.has(row.id)) {
+        throw new Error(`Meta SDK entity resolver returned a duplicate ${name} row ID.`);
+      }
+      seenIds.add(row.id);
+    }
+  }
+  if (hasRateLimitError(data.resources) && data.source.rate_limited !== true) {
+    throw new Error("Meta SDK entity resolver returned inconsistent rate-limit metadata.");
+  }
+}
+
+function parseProviderTimeout(cliValue) {
+  const raw = cliValue !== undefined ? String(cliValue) : (process.env.DOTADS_META_TIMEOUT_SECONDS ?? String(DEFAULT_PROVIDER_TIMEOUT_SECONDS));
+  if (!/^[1-9]\d*$/.test(raw.trim())) {
+    throw new Error(`--timeout / DOTADS_META_TIMEOUT_SECONDS must be an integer from 1 to ${MAX_PROVIDER_TIMEOUT_SECONDS} seconds.`);
+  }
+  const seconds = Number(raw.trim());
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_PROVIDER_TIMEOUT_SECONDS) {
+    throw new Error(`--timeout / DOTADS_META_TIMEOUT_SECONDS must be an integer from 1 to ${MAX_PROVIDER_TIMEOUT_SECONDS} seconds.`);
+  }
+  return seconds;
+}
+
+function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
   tokenKey = providerTokenKey(tokenKey);
+  const resolvedTimeoutSeconds = timeoutSeconds ?? parseProviderTimeout();
   const python = providerPython();
   const provider = fileURLToPath(new URL("./_dotads-meta-provider.py", import.meta.url));
   const plan = providerPlan(request, tokenKey);
@@ -546,15 +629,30 @@ function collectProvider(request, tokenKey) {
     const token = readSecretToken(tokenKey);
     const result = spawnSync(python, [provider], {
       input: JSON.stringify(request), env: { ...process.env, ACCESS_TOKEN: token },
-      encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: 180_000,
+      encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], timeout: resolvedTimeoutSeconds * 1000,
       maxBuffer: 128 * 1024 * 1024,
     });
-    if (result.status !== 0) {
-      const failure = new Error("Meta SDK collection failed or exceeded its execution budget; inspect sanitized provider diagnostics and account access before retrying.");
-      try { failure.rateLimited = JSON.parse(result.stdout).error?.rate_limited === true; } catch { /* unparsable stays unknown */ }
+    if ((result.stdout || "").includes(token) || (result.stderr || "").includes(token)) {
+      throw new Error("Provider output contained credential material and was rejected before persistence.");
+    }
+    if (result.error?.code === "ETIMEDOUT") {
+      const failure = new Error(
+        `Meta SDK collection timed out after ${resolvedTimeoutSeconds}s; retry with a higher --timeout (or DOTADS_META_TIMEOUT_SECONDS) or narrow inventory with --inventory-scope active_or_spent.`
+      );
+      failure.timedOut = true;
+      failure.timeoutSeconds = resolvedTimeoutSeconds;
       throw failure;
     }
-    if ((result.stdout || "").includes(token)) throw new Error("Provider output contained credential material and was rejected before persistence.");
+    if (result.status !== 0) {
+      let providerError = null;
+      try { providerError = JSON.parse(result.stdout)?.error ?? null; } catch { /* unparsable stays unknown */ }
+      const knownCode = typeof providerError?.code === "string" && PROVIDER_ERROR_CODES.has(providerError.code) ? providerError.code : null;
+      const detail = knownCode ? ` (${knownCode})` : "";
+      const failure = new Error(`Meta SDK collection failed${detail}; inspect sanitized provider diagnostics and account access before retrying.`);
+      failure.rateLimited = providerError?.rate_limited === true;
+      if (knownCode) failure.providerErrorCode = knownCode;
+      throw failure;
+    }
     let data;
     try { data = JSON.parse(result.stdout); }
     catch { throw new Error("Meta SDK collector did not return a valid JSON envelope."); }
@@ -562,6 +660,7 @@ function collectProvider(request, tokenKey) {
       throw new Error("Provider returned a different collection scope from its validated plan.");
     }
     if (request.operation === "collect") workspace.validateCollection(data);
+    if (request.operation === "resolve_entities") validateResolvedEntitiesResponse(data, request.account_id);
     return data;
   } catch (error) {
     if (plan.scope) error.collectionScope = plan.scope;
@@ -582,11 +681,12 @@ function dateRange(since, until) {
 
 function cmdAccounts(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    local: { type: "boolean" }, "token-env": { type: "string" }, json: { type: "boolean" },
+    local: { type: "boolean" }, "token-env": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" },
   }});
   if (positionals.length) throw new Error("accounts accepts no positional arguments.");
+  const timeoutSeconds = (!values.local || values.timeout !== undefined) ? parseProviderTimeout(values.timeout) : undefined;
   const result = values.local ? { accounts: workspace.listLocalAccounts(defaultWorkspaceRoot()), source: "LOCAL_REGISTRY" } :
-    collectProvider({ operation: "accounts", max_pages: 100 }, values["token-env"]);
+    collectProvider({ operation: "accounts", max_pages: 100 }, values["token-env"], { timeoutSeconds });
   if (!Array.isArray(result.accounts)) throw new Error("Account discovery returned an invalid envelope.");
   if (values.json) console.log(JSON.stringify(result, null, 2));
   else {
@@ -600,11 +700,13 @@ function cmdSync(argv) {
     account: { type: "string" }, since: { type: "string" }, until: { type: "string" },
     levels: { type: "string" }, breakdowns: { type: "string" }, attribution: { type: "string" },
     "action-report-time": { type: "string" }, "token-env": { type: "string" },
-    "max-pages": { type: "string" }, input: { type: "string" }, "existing-directory": { type: "string" }, json: { type: "boolean" },
-    "metric-profile": { type: "string" },
+    "max-pages": { type: "string" }, timeout: { type: "string" }, input: { type: "string" }, "existing-directory": { type: "string" }, json: { type: "boolean" },
+    "metric-profile": { type: "string" }, "inventory-scope": { type: "string" },
   }});
   if (positionals.length) throw new Error("sync accepts options only.");
   const metricProfile = parseMetricProfile(values["metric-profile"]);
+  const inventoryScope = parseInventoryScope(values["inventory-scope"]);
+  const timeoutSeconds = (!values.input || values.timeout !== undefined) ? parseProviderTimeout(values.timeout) : undefined;
   const account = accountId(values.account);
   dateRange(values.since, values.until);
   const levels = [...new Set((values.levels || "account,campaign,adset,ad").split(","))].sort();
@@ -632,14 +734,17 @@ function cmdSync(argv) {
   const maxPages = Number(values["max-pages"] || 100);
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 1000) throw new Error("--max-pages must be an integer from 1 to 1000.");
   const request = { operation: "collect", account_id: account, since: values.since, until: values.until,
-    levels, breakdowns, attribution, action_report_time: actionReportTime, max_pages: maxPages, ...metricProfile };
+    levels, breakdowns, attribution, action_report_time: actionReportTime, max_pages: maxPages, ...metricProfile, ...inventoryScope };
   let payload;
   if (values.input) {
     payload = loadCollectionInput(values.input);
   } else {
-    try { payload = collectProvider(request, values["token-env"]); }
+    try { payload = collectProvider(request, values["token-env"], { timeoutSeconds }); }
     catch (error) {
-      if (error.collectionScope) workspace.recordFailure(defaultWorkspaceRoot(), account, error.collectionScope, "Provider collection failed; no new complete snapshot was published.");
+      const summary = error.timedOut
+        ? `Provider collection timed out after ${error.timeoutSeconds}s; no new complete snapshot was published.`
+        : "Provider collection failed; no new complete snapshot was published.";
+      if (error.collectionScope) recordFailureSafely(defaultWorkspaceRoot(), account, error.collectionScope, summary);
       throw error;
     }
   }
@@ -647,7 +752,8 @@ function cmdSync(argv) {
       JSON.stringify([...(payload?.scope?.levels || [])].sort()) !== JSON.stringify(levels) ||
       JSON.stringify([...(payload?.scope?.breakdowns || [])].sort()) !== JSON.stringify(breakdowns) ||
       !isDeepStrictEqual(payload?.scope?.attribution || {}, attribution) || payload?.scope?.action_report_time !== actionReportTime ||
-      (payload?.scope?.metric_profile ?? null) !== (metricProfile.metric_profile ?? null)) {
+      (payload?.scope?.metric_profile ?? null) !== (metricProfile.metric_profile ?? null) ||
+      (payload?.scope?.inventory_scope ?? null) !== (inventoryScope.inventory_scope ?? null)) {
     throw new Error("Collection identity or measurement scope does not match the request.");
   }
   let result;
@@ -682,14 +788,126 @@ function parseMetricProfile(value) {
   return { metric_profile: "cpas_v1" };
 }
 
+function recordFailureSafely(root, account, scope, summary) {
+  try {
+    workspace.recordFailure(root, account, scope, summary);
+  } catch (err) {
+    const msg = String(err?.message || "");
+    if (err?.code === "ENOENT" || /account is not registered/i.test(msg)) return;
+    const reason = err?.code || "workspace persistence error";
+    console.error(`Warning: failed to persist failure attempt in workspace (${reason}); primary collection error preserved.`);
+  }
+}
+
+// Opt-in scoped inventory for large accounts; absent or "all" keeps legacy requests and scope hashes identical.
+function parseInventoryScope(value) {
+  if (value == null || value === "all") return {};
+  if (value !== "active_or_spent") throw new Error("--inventory-scope must be all or active_or_spent.");
+  return { inventory_scope: "active_or_spent" };
+}
+
+function missingInsightEntities(resources, insights, attempted = null) {
+  const seen = {
+    campaigns: new Set([...(resources?.campaigns?.rows || []).map((row) => row.id), ...(attempted?.campaigns || [])]),
+    adsets: new Set([...(resources?.adsets?.rows || []).map((row) => row.id), ...(attempted?.adsets || [])]),
+    ads: new Set([...(resources?.ads?.rows || []).map((row) => row.id), ...(attempted?.ads || [])]),
+  };
+  const missing = { campaigns: new Set(), adsets: new Set(), ads: new Set() };
+  for (const envelope of insights || []) {
+    for (const row of envelope.rows || []) {
+      if (row.campaign_id && !seen.campaigns.has(row.campaign_id)) missing.campaigns.add(row.campaign_id);
+      if (row.adset_id && !seen.adsets.has(row.adset_id)) missing.adsets.add(row.adset_id);
+      if (row.ad_id && !seen.ads.has(row.ad_id)) missing.ads.add(row.ad_id);
+    }
+  }
+  const result = {
+    campaigns: [...missing.campaigns].sort(),
+    adsets: [...missing.adsets].sort(),
+    ads: [...missing.ads].sort(),
+  };
+  const total = result.campaigns.length + result.adsets.length + result.ads.length;
+  return { entity_ids: result, total };
+}
+
+const MAX_DELTA_ENTITY_IDS_PER_RESOURCE = 2000;
+const MAX_PROVIDER_REQUEST_BYTES = 48 * 1024; // Well below provider's 65,536-byte stdin limit.
+
+function chunkEntityIds(entityIds, envelopeTemplate, maxPerResource = MAX_DELTA_ENTITY_IDS_PER_RESOURCE, maxBytes = MAX_PROVIDER_REQUEST_BYTES) {
+  const chunks = [];
+  const baseBytes = Buffer.byteLength(
+    JSON.stringify({ ...envelopeTemplate, entity_ids: { campaigns: [], adsets: [], ads: [] } }),
+    "utf8",
+  );
+  let current = { campaigns: [], adsets: [], ads: [] };
+  let currentBytes = baseBytes;
+  const hasAny = (c) => c.campaigns.length || c.adsets.length || c.ads.length;
+  for (const resource of ["campaigns", "adsets", "ads"]) {
+    for (const id of entityIds[resource] || []) {
+      const idBytes = Buffer.byteLength(JSON.stringify(id), "utf8");
+      const deltaBytes = idBytes + (current[resource].length > 0 ? 1 : 0);
+      if (hasAny(current) && (current[resource].length >= maxPerResource || currentBytes + deltaBytes > maxBytes)) {
+        chunks.push(current);
+        current = { campaigns: [], adsets: [], ads: [] };
+        currentBytes = baseBytes;
+      }
+      const nextDelta = idBytes + (current[resource].length > 0 ? 1 : 0);
+      current[resource].push(id);
+      currentBytes += nextDelta;
+    }
+  }
+  if (hasAny(current)) chunks.push(current);
+  return chunks;
+}
+
+function mergeDeltaIntoInventory(targetResources, deltaResources) {
+  for (const name of ["campaigns", "adsets", "ads", "creatives"]) {
+    const dst = targetResources?.[name];
+    const src = deltaResources?.[name];
+    if (!dst || !src) throw new Error(`Delta inventory merge is missing required ${name} resource envelope.`);
+    const seen = new Map(dst.rows.map((row) => [row.id, row]));
+    for (const row of src.rows || []) {
+      const existing = seen.get(row.id);
+      if (existing && (existing.account_id !== row.account_id ||
+          existing.campaign_id !== row.campaign_id ||
+          existing.adset_id !== row.adset_id)) {
+        throw new Error(`Delta inventory merge detected conflicting ${name} identity for row ${row.id}.`);
+      }
+    }
+  }
+  for (const name of ["campaigns", "adsets", "ads", "creatives"]) {
+    const dst = targetResources[name];
+    const src = deltaResources[name];
+    const seen = new Set(dst.rows.map((row) => row.id));
+    for (const row of src.rows || []) {
+      if (!seen.has(row.id)) {
+        dst.rows.push(structuredClone(row));
+        seen.add(row.id);
+      }
+    }
+    const seenErrors = new Set((dst.errors || []).map((err) => JSON.stringify(err)));
+    for (const err of src.errors || []) {
+      const key = JSON.stringify(err);
+      if (!seenErrors.has(key)) {
+        dst.errors.push(structuredClone(err));
+        seenErrors.add(key);
+      }
+    }
+    if (src.pagination_exhausted === false || src.status !== "complete") dst.pagination_exhausted = false;
+    const incomplete = dst.errors.length > 0 || !dst.pagination_exhausted;
+    dst.status = !incomplete ? "complete" : dst.rows.length ? "partial" : "unavailable";
+    dst.observed_fields = [...new Set(dst.rows.flatMap((row) => Object.keys(row)))].sort();
+  }
+}
+
 function cmdHistory(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     account: { type: "string" }, "as-of": { type: "string" }, plan: { type: "boolean" },
-    "input-dir": { type: "string" }, "token-env": { type: "string" }, "max-pages": { type: "string" }, json: { type: "boolean" },
-    "metric-profile": { type: "string" },
+    "input-dir": { type: "string" }, "token-env": { type: "string" }, "max-pages": { type: "string" }, timeout: { type: "string" }, json: { type: "boolean" },
+    "metric-profile": { type: "string" }, "inventory-scope": { type: "string" },
   }});
   if (positionals.length) throw new Error("history accepts options only.");
   const metricProfile = parseMetricProfile(values["metric-profile"]);
+  const inventoryScope = parseInventoryScope(values["inventory-scope"]);
   const account = accountId(values.account), root = defaultWorkspaceRoot();
   const maxPages = Number(values["max-pages"] || 100);
   if (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 1000) throw new Error("--max-pages must be an integer from 1 to 1000.");
@@ -703,13 +921,15 @@ function cmdHistory(argv) {
   if (values.plan) { console.log(JSON.stringify(plan, null, 2)); return; }
   const attempts = [];
   const offline = Boolean(values["input-dir"]);
+  const timeoutSeconds = (!offline || values.timeout !== undefined) ? parseProviderTimeout(values.timeout) : undefined;
   const tokenKey = offline ? null : providerTokenKey(values["token-env"]);
-  // Inventory is current state, identical for every window: read it once, then only Insights per window.
+  // Inventory is current state, identical for every window: read active edges once, then only Insights per window
+  // (for active_or_spent, resolve only delta entity IDs introduced by wider windows via resolve_entities and merge into the cache).
   let inventory = null, throttled = false;
   // lazy: four bounded synchronous collections (no 60d/90d: they exhausted Meta quota on large accounts); large accounts need resumable async Insights before increasing this ceiling.
   for (const period of plan.periods) {
     const request = { operation: "collect", account_id: account, since: period.since, until: period.until,
-      levels: ["account", "campaign", "adset", "ad"], breakdowns: [], attribution: {}, action_report_time: "conversion", max_pages: maxPages, ...metricProfile };
+      levels: ["account", "campaign", "adset", "ad"], breakdowns: [], attribution: {}, action_report_time: "conversion", max_pages: maxPages, ...metricProfile, ...inventoryScope };
     if (throttled) {
       attempts.push({ period: period.key });
       console.error(`History ${period.key}: not requested after a Meta rate limit; retry later.`);
@@ -720,20 +940,90 @@ function cmdHistory(argv) {
       let payload;
       if (initial && period.key === "yesterday") payload = initial;
       else if (offline) payload = loadCollectionInput(path.join(values["input-dir"], `${period.key}.json`));
-      else if (!inventory) payload = collectProvider(request, tokenKey);
-      else {
+      else if (inventoryScope.inventory_scope === "active_or_spent") {
+        // Active-edge acquisition is independent of per-period Insights completeness: fetch Insights first,
+        // scan active edges at most once (on the first unthrottled period), and resolve only chunked delta IDs later.
         collectScope = providerPlan(request, tokenKey).scope;
-        const insights = collectProvider({ ...request, operation: "insights" }, tokenKey);
+        const insightsRequest = { ...request, operation: "insights" };
+        delete insightsRequest.inventory_scope;
+        const insights = collectProvider(insightsRequest, tokenKey, { timeoutSeconds });
+        let deltaFinishedAt = null;
+        let deltaRateLimited = false;
+        if (insights.source?.rate_limited !== true) {
+          const { entity_ids, total } = missingInsightEntities(inventory?.resources, insights.insights, inventory?.attempted);
+          const resolverTemplate = { operation: "resolve_entities", account_id: account, scan_active_edges: true, max_pages: maxPages, ...metricProfile };
+          const chunks = !inventory
+            ? (total > 0 ? chunkEntityIds(entity_ids, resolverTemplate) : [{ campaigns: [], adsets: [], ads: [] }])
+            : chunkEntityIds(entity_ids, resolverTemplate);
+          for (let idx = 0; idx < chunks.length; idx++) {
+            const scanActiveEdges = !inventory && idx === 0;
+            const resolved = collectProvider({
+              operation: "resolve_entities", account_id: account, entity_ids: chunks[idx],
+              scan_active_edges: scanActiveEdges, max_pages: maxPages, ...metricProfile,
+            }, tokenKey, { timeoutSeconds });
+            if (!inventory) {
+              inventory = {
+                resources: structuredClone(resolved.resources),
+                attempted: { campaigns: new Set(), adsets: new Set(), ads: new Set() },
+                source: { period: period.key, started_at: resolved.source.started_at, finished_at: resolved.source.finished_at },
+              };
+            } else {
+              mergeDeltaIntoInventory(inventory.resources, resolved.resources);
+              deltaFinishedAt = resolved.source.finished_at;
+            }
+            if (resolved.source?.rate_limited === true || hasRateLimitError(resolved.resources)) {
+              deltaRateLimited = true;
+              break;
+            }
+            for (const k of ["campaigns", "adsets", "ads"]) {
+              if (resolved.resources?.[k]?.status === "complete") {
+                for (const eid of chunks[idx][k]) inventory.attempted[k].add(eid);
+              }
+            }
+          }
+        }
+        let periodResources;
+        if (inventory) {
+          periodResources = workspace.applyScopedCoverage(structuredClone(inventory.resources), insights.insights);
+        } else {
+          // Period 1 insights hit rate limit before any inventory scan: build skipped resources cleanly.
+          periodResources = Object.fromEntries(["campaigns", "adsets", "ads", "creatives"].map((name) => [name, {
+            status: "unavailable", pagination_exhausted: false, rows: [], observed_fields: [],
+            errors: [{ code: "RATE_LIMITED_SKIPPED", retryable: true, message: "Not requested after a Meta rate limit in this run; retry later." }],
+          }]));
+        }
+        const sourceMeta = { ...insights.source };
+        if (inventory) {
+          sourceMeta.inventory_source = deltaFinishedAt
+            ? { ...inventory.source, delta_resolved_at: deltaFinishedAt }
+            : inventory.source;
+        }
+        if (deltaRateLimited) sourceMeta.rate_limited = true;
+        payload = { ...insights, scope: collectScope, resources: periodResources, source: sourceMeta };
+      } else if (!inventory) {
+        payload = collectProvider(request, tokenKey, { timeoutSeconds });
+      } else {
+        collectScope = providerPlan(request, tokenKey).scope;
+        const insights = collectProvider({ ...request, operation: "insights" }, tokenKey, { timeoutSeconds });
         payload = { ...insights, scope: collectScope, resources: structuredClone(inventory.resources),
           source: { ...insights.source, inventory_source: inventory.source } };
       }
       if (!offline) {
         throttled = payload.source?.rate_limited === true;
-        inventory ??= { resources: payload.resources, source: { period: period.key,
-          started_at: payload.source.started_at, finished_at: payload.source.finished_at } };
+        if (inventoryScope.inventory_scope !== "active_or_spent") {
+          inventory ??= {
+            resources: structuredClone(payload.resources),
+            source: { period: period.key, started_at: payload.source.started_at, finished_at: payload.source.finished_at },
+          };
+        }
       }
       if ((payload?.scope?.metric_profile ?? null) !== (metricProfile.metric_profile ?? null)) {
         const mismatch = new Error(`History ${period.key}: collection metric profile does not match the requested --metric-profile; nothing published.`);
+        mismatch.fatal = true;
+        throw mismatch;
+      }
+      if ((payload?.scope?.inventory_scope ?? null) !== (inventoryScope.inventory_scope ?? null)) {
+        const mismatch = new Error(`History ${period.key}: collection inventory scope does not match the requested --inventory-scope; nothing published.`);
         mismatch.fatal = true;
         throw mismatch;
       }
@@ -743,10 +1033,19 @@ function cmdHistory(argv) {
     } catch (error) {
       if (error.fatal) throw error;
       const scope = collectScope ?? error.collectionScope;
-      if (!offline && scope) workspace.recordFailure(root, account, scope, "History period collection failed; no complete replacement was published.");
+      const summary = error.timedOut
+        ? `History period collection timed out after ${error.timeoutSeconds}s; no complete replacement was published.`
+        : "History period collection failed; no complete replacement was published.";
+      if (!offline && scope) recordFailureSafely(root, account, scope, summary);
       throttled ||= error.rateLimited === true;
       attempts.push({ period: period.key });
-      console.error(`History ${period.key}: collection or publication failed; evidence remains incomplete.`);
+      if (error.timedOut) {
+        console.error(`History ${period.key}: timed out after ${error.timeoutSeconds}s; retry with a higher --timeout (or DOTADS_META_TIMEOUT_SECONDS) or --inventory-scope active_or_spent.`);
+      } else if (error.rateLimited) {
+        console.error(`History ${period.key}: rate-limited by Meta; stopping remaining windows.`);
+      } else {
+        console.error(`History ${period.key}: collection or publication failed; evidence remains incomplete.`);
+      }
     }
   }
   const result = workspace.publishHistory(root, account, plan, attempts);
@@ -4061,6 +4360,7 @@ function cmdAnalyze(argv) {
   let recordMemory = false;
   let jsonOut = false;
   let metricProfileArg = null;
+  let timeoutArg;
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -4068,6 +4368,7 @@ function cmdAnalyze(argv) {
     else if (a === "--pull") pullLive = true;
     else if (a === "--date-preset") datePreset = argv[++i] || "last_7d";
     else if (a === "--metric-profile") metricProfileArg = argv[++i];
+    else if (a === "--timeout") timeoutArg = argv[++i];
     else if (a === "--delivery-rate") {
       deliveryRate = analysisNumber(argv[++i]);
       if (deliveryRate === null) throw new Error("--delivery-rate requires a finite number between 0 and 1.");
@@ -4096,9 +4397,10 @@ function cmdAnalyze(argv) {
 
   let rawInsights;
   if (pullLive) {
+    const timeoutSeconds = parseProviderTimeout(timeoutArg);
     const selectedAccount = accountId(brand.ad_account_id);
     const collected = collectProvider({ operation: "insights", account_id: selectedAccount,
-      date_preset: datePreset, levels: ["ad"], breakdowns: [], attribution: {}, action_report_time: "conversion", max_pages: 100, ...metricProfile }, brand.token_env);
+      date_preset: datePreset, levels: ["ad"], breakdowns: [], attribution: {}, action_report_time: "conversion", max_pages: 100, ...metricProfile }, brand.token_env, { timeoutSeconds });
     const query = collected?.insights?.[0];
     if (collected?.account?.id !== selectedAccount || collected?.insights?.length !== 1 || query?.query?.level !== "ad" ||
         query?.coverage?.status !== "complete" || query?.coverage?.pagination_exhausted !== true || !Array.isArray(query?.rows)) {

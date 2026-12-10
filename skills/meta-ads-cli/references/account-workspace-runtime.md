@@ -142,6 +142,13 @@ dotads-meta accounts --token-env META_ACCESS_TOKEN --json
 dotads-meta sync --account act_123 --since 2026-09-01 --until 2026-09-30 \
   --levels account,campaign,adset,ad --token-env META_ACCESS_TOKEN --json
 
+# Large accounts (hundreds of historical campaigns/creatives): pull Insights first,
+# active/in-flight objects + entities observed in Insights + only their referenced creatives,
+# and raise the execution budget if needed (default 600s; env DOTADS_META_TIMEOUT_SECONDS)
+dotads-meta sync --account act_123 --since 2026-09-01 --until 2026-09-30 \
+  --levels account,campaign,adset,ad --metric-profile cpas_v1 \
+  --inventory-scope active_or_spent --timeout 600 --json
+
 # Offline: import a selected collection envelope with the same explicit scope
 dotads-meta sync --account act_123 --since 2026-09-01 --until 2026-09-30 \
   --levels ad --input ./collection.json --json

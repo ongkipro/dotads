@@ -317,6 +317,7 @@ export function validateCollection(input) {
   strings(scope.breakdowns ?? [], 'scope breakdowns');
   if (!object(scope.attribution ?? {})) fail('invalid attribution scope');
   if (typeof scope.action_report_time !== 'string' || !scope.action_report_time) fail('missing action report time');
+  if (scope.inventory_scope != null) validateInventoryScopeContract(scope);
   const required = strings(scope.required_resources ?? RESOURCES, 'required resources', RESOURCES);
   strings(scope.optional_resources ?? [], 'optional resources', RESOURCES);
   const requestedFields = fieldMap(scope.inventory_fields ?? {}, 'inventory fields');
@@ -387,6 +388,7 @@ export function validateCollection(input) {
     }
   }
   if (levels.some(level => !seenLevels.has(level))) fail('declared Insights level has no query envelope');
+  if (scope.inventory_scope === 'active_or_spent') validateScopedCollectionSemantics(input, maps);
   return { valid: true, account_id: id, query_ids: [...queryIds].sort() };
 }
 
@@ -407,6 +409,7 @@ function prepared(input) {
     required_inventory_fields: fieldMap(value.scope.required_inventory_fields ?? {}, 'required inventory fields'),
     // Legacy scopes omit the key entirely so their scope hashes stay identical.
     ...(value.scope.metric_profile != null ? { metric_profile: metricProfile(value.scope.metric_profile) } : {}),
+    ...(value.scope.inventory_scope != null ? { inventory_scope: inventoryScope(value.scope.inventory_scope) } : {}),
   };
   const required = semantics.required_resources.map(name => value.resources[name]);
   const queries = value.insights.map(item => item.coverage);
@@ -419,11 +422,135 @@ function requestScope(scope) {
   date(scope.since, 'request since'); date(scope.until, 'request until');
   if (scope.since > scope.until) fail('request date range is reversed');
   if (!object(scope.attribution ?? {}) || typeof scope.action_report_time !== 'string' || !scope.action_report_time) fail('invalid requested attribution or action report time');
-  return { collection_contract_version: scope.collection_contract_version ?? VERSION, since: scope.since, until: scope.until, levels: strings(scope.levels, 'request levels', LEVELS), breakdowns: strings(scope.breakdowns ?? [], 'request breakdowns'), attribution: semantic(scope.attribution ?? {}), action_report_time: scope.action_report_time, inventory_filters: semantic(scope.inventory_filters ?? {}), required_resources: strings(scope.required_resources ?? RESOURCES, 'required resources', RESOURCES), required_fields: semantic(scope.required_fields ?? {}), inventory_fields: fieldMap(scope.inventory_fields ?? {}, 'inventory fields'), required_inventory_fields: fieldMap(scope.required_inventory_fields ?? {}, 'required inventory fields'), ...(scope.metric_profile != null ? { metric_profile: metricProfile(scope.metric_profile) } : {}) };
+  if (scope.inventory_scope != null) validateInventoryScopeContract(scope);
+  return { collection_contract_version: scope.collection_contract_version ?? VERSION, since: scope.since, until: scope.until, levels: strings(scope.levels, 'request levels', LEVELS), breakdowns: strings(scope.breakdowns ?? [], 'request breakdowns'), attribution: semantic(scope.attribution ?? {}), action_report_time: scope.action_report_time, inventory_filters: semantic(scope.inventory_filters ?? {}), required_resources: strings(scope.required_resources ?? RESOURCES, 'required resources', RESOURCES), required_fields: semantic(scope.required_fields ?? {}), inventory_fields: fieldMap(scope.inventory_fields ?? {}, 'inventory fields'), required_inventory_fields: fieldMap(scope.required_inventory_fields ?? {}, 'required inventory fields'), ...(scope.metric_profile != null ? { metric_profile: metricProfile(scope.metric_profile) } : {}), ...(scope.inventory_scope != null ? { inventory_scope: inventoryScope(scope.inventory_scope) } : {}) };
 }
 function metricProfile(value) {
   if (value !== 'cpas_v1') fail('unsupported metric profile');
   return value;
+}
+function inventoryScope(value) {
+  if (value !== 'active_or_spent') fail('unsupported inventory scope');
+  return value;
+}
+const ACTIVE_SCOPE_STATUSES = {
+  campaigns: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'],
+  adsets: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'],
+  ads: ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES', 'PENDING_REVIEW', 'PENDING_BILLING_INFO', 'PREAPPROVED'],
+};
+function validateInventoryScopeContract(scope) {
+  inventoryScope(scope.inventory_scope);
+  const filters = scope.inventory_filters;
+  if (!object(filters)) fail('active_or_spent scope requires explicit inventory_filters');
+  for (const name of ['campaigns', 'adsets', 'ads']) {
+    const entry = filters[name];
+    if (!object(entry) || entry.mode !== 'active_or_spent' || entry.include_insight_entities !== true ||
+        !Array.isArray(entry.excluded_statuses) || !entry.excluded_statuses.includes('DELETED')) {
+      fail(`active_or_spent scope has invalid inventory_filters for ${name}`);
+    }
+    const statuses = strings(entry.effective_status, `active_or_spent ${name} effective_status`);
+    if (canonical(statuses) !== canonical([...ACTIVE_SCOPE_STATUSES[name]].sort())) {
+      fail(`active_or_spent scope has non-canonical effective_status for ${name}`);
+    }
+  }
+  if (!object(filters.creatives) || filters.creatives.mode !== 'referenced_by_ads') {
+    fail('active_or_spent scope requires referenced_by_ads creative filter semantics');
+  }
+}
+function scopedResourceDependencies(resources, insights) {
+  const incompleteLevels = new Set();
+  for (const envelope of insights || []) {
+    if (envelope.coverage?.status !== 'complete' || envelope.coverage?.pagination_exhausted !== true) {
+      incompleteLevels.add(envelope.query?.level);
+    }
+  }
+  const complete = name => resources[name]?.status === 'complete' && resources[name]?.pagination_exhausted === true;
+  const rowIds = name => new Set((resources[name]?.rows || []).map(row => row.id));
+  const ads = resources.ads?.rows || [];
+  const adsets = resources.adsets?.rows || [];
+  return {
+    ads: () => incompleteLevels.has('ad')
+      ? [['UPSTREAM_INSIGHTS_INCOMPLETE', 'Scoped ads inventory could not verify all spent ads because ad-level Insights was incomplete.']]
+      : [],
+    creatives: () => {
+      const issues = [];
+      if (!complete('ads')) issues.push(['PARENT_ADS_INCOMPLETE', 'Creatives were resolved only from incomplete ads inventory.']);
+      const creativeIds = rowIds('creatives');
+      if (ads.some(ad => { const cid = ad.creative?.id ?? ad.creative_id; return cid && !creativeIds.has(cid); })) {
+        issues.push(['MISSING_REFERENCED_CREATIVE', 'One or more retained ads reference a creative that was excluded or unavailable.']);
+      }
+      return issues;
+    },
+    adsets: () => {
+      const issues = [];
+      if (incompleteLevels.has('adset') || incompleteLevels.has('ad')) {
+        issues.push(['UPSTREAM_INSIGHTS_INCOMPLETE', 'Scoped adsets inventory could not verify all spent ad sets because Insights was incomplete.']);
+      }
+      if (!complete('ads')) issues.push(['CHILD_INVENTORY_INCOMPLETE', 'Scoped adsets inventory could not verify all parent ad sets because ads inventory was incomplete.']);
+      const adsetIds = rowIds('adsets');
+      if (ads.some(ad => ad.adset_id && !adsetIds.has(ad.adset_id))) {
+        issues.push(['MISSING_PARENT_ENTITY', 'One or more retained ads reference an adset that was excluded or unavailable.']);
+      }
+      return issues;
+    },
+    campaigns: () => {
+      const issues = [];
+      if (incompleteLevels.has('campaign') || incompleteLevels.has('adset') || incompleteLevels.has('ad')) {
+        issues.push(['UPSTREAM_INSIGHTS_INCOMPLETE', 'Scoped campaigns inventory could not verify all spent campaigns because Insights was incomplete.']);
+      }
+      if (!complete('ads') || !complete('adsets')) {
+        issues.push(['CHILD_INVENTORY_INCOMPLETE', 'Scoped campaigns inventory could not verify all parent campaigns because child inventory was incomplete.']);
+      }
+      const campaignIds = rowIds('campaigns');
+      if (ads.some(ad => ad.campaign_id && !campaignIds.has(ad.campaign_id)) ||
+          adsets.some(adset => adset.campaign_id && !campaignIds.has(adset.campaign_id))) {
+        issues.push(['MISSING_PARENT_ENTITY', 'One or more retained child rows reference a campaign that was excluded or unavailable.']);
+      }
+      return issues;
+    },
+  };
+}
+export function applyScopedCoverage(resources, insights) {
+  const deps = scopedResourceDependencies(resources, insights);
+  const recompute = res => {
+    const incomplete = (res.errors || []).length > 0 || res.pagination_exhausted === false;
+    res.status = !incomplete ? 'complete' : (res.rows || []).length ? 'partial' : 'unavailable';
+  };
+  for (const name of ['ads', 'creatives', 'adsets', 'campaigns']) {
+    const res = resources[name];
+    if (!res) continue;
+    if ((res.errors || []).some(item => item.code === 'RATE_LIMITED_SKIPPED')) {
+      recompute(res);
+      continue;
+    }
+    for (const [code, message] of deps[name]()) {
+      if (!res.errors.some(item => item.code === code)) res.errors.push({ code, message });
+      res.pagination_exhausted = false;
+    }
+    recompute(res);
+  }
+  return resources;
+}
+function validateScopedCollectionSemantics(input, maps) {
+  for (const name of ['campaigns', 'adsets', 'ads']) {
+    if (input.resources[name].rows.some(row => row.effective_status === 'DELETED')) {
+      fail(`active_or_spent ${name} must exclude DELETED rows`);
+    }
+  }
+  const referencedCreativeIds = new Set([...maps.ads.values()].map(ad => ad.creative?.id ?? ad.creative_id).filter(Boolean));
+  for (const creative of maps.creatives.values()) {
+    if (!referencedCreativeIds.has(creative.id)) {
+      fail('active_or_spent creatives must only contain creatives referenced by retained ads');
+    }
+  }
+  const deps = scopedResourceDependencies(input.resources, input.insights);
+  for (const name of ['ads', 'creatives', 'adsets', 'campaigns']) {
+    const res = input.resources[name];
+    if (res.status === 'complete' && res.pagination_exhausted) {
+      const issues = deps[name]();
+      if (issues.length) fail(`active_or_spent ${name} cannot be complete: ${issues[0][0]}`);
+    }
+  }
 }
 function state(directory) {
   const target = path.join(directory, 'sync.json');
@@ -879,7 +1006,7 @@ export function renderReport(root, id, { snapshotId, scopeKey } = {}) {
     const relative = `reports/${value.scope.since}_${value.scope.until}_${selectedScope}/${revision}`;
     const target = contained(directory, relative);
     const rows = tableRows(value);
-    const lines = [`# ${md(value.account.name ?? id)} — Meta account report`, '', `Account: ${id}. Period: ${value.scope.since} through ${value.scope.until}. Timezone: ${md(value.account.timezone_name ?? 'unknown')}. Currency: ${md(value.account.currency ?? 'unknown')}.`, '', `Snapshot: [${selected}](../../../data/snapshots/${selected}/manifest.json). Status: **${manifest.status}**.`, `Source: ${md(value.source.kind)}; SDK ${md(value.source.sdk_version)}; requested API ${md(value.source.api_version)}; observed effective API ${md(value.source.effective_api_version ?? 'unknown')}.`, `Capture interval: ${md(value.source.started_at)} – ${md(value.source.finished_at)}. Remote data can change during collection.`, '', `Latest attempt for this exact scope: **${scopeState.latest_attempt.status}**, ${scopeState.latest_attempt.snapshot_id} (${scopeState.latest_attempt.finished_at}).`, ...(scopeState.latest_attempt.snapshot_id !== selected ? ['', '**Historical/stale selection:** this report retains its saved period and inputs; the latest attempt did not replace this snapshot.'] : []), '', '## Coverage and inventory', '', ...RESOURCES.map(name => `- ${name}: ${value.resources[name].rows.length} records, ${value.resources[name].status}, pagination exhausted: ${value.resources[name].pagination_exhausted}.`), '', 'Current inventory settings and names are observations at collection time. Historical rows with missing inventory remain in the exports. Inventory without an Insights row has unknown metrics; it is not measured zero.', '', `[Campaigns](campaigns.${extension}) · [Ad sets](adsets.${extension}) · [Ads](ads.${extension}) · [All query rows](insights.${extension})`, '', '## Separate measurement views', ''];
+    const lines = [`# ${md(value.account.name ?? id)} — Meta account report`, '', `Account: ${id}. Period: ${value.scope.since} through ${value.scope.until}. Timezone: ${md(value.account.timezone_name ?? 'unknown')}. Currency: ${md(value.account.currency ?? 'unknown')}.`, '', `Snapshot: [${selected}](../../../data/snapshots/${selected}/manifest.json). Status: **${manifest.status}**.`, `Source: ${md(value.source.kind)}; SDK ${md(value.source.sdk_version)}; requested API ${md(value.source.api_version)}; observed effective API ${md(value.source.effective_api_version ?? 'unknown')}.`, `Capture interval: ${md(value.source.started_at)} – ${md(value.source.finished_at)}. Remote data can change during collection.`, '', `Latest attempt for this exact scope: **${scopeState.latest_attempt.status}**, ${scopeState.latest_attempt.snapshot_id} (${scopeState.latest_attempt.finished_at}).`, ...(scopeState.latest_attempt.snapshot_id !== selected ? ['', '**Historical/stale selection:** this report retains its saved period and inputs; the latest attempt did not replace this snapshot.'] : []), '', '## Coverage and inventory', '', ...(value.scope.inventory_scope === 'active_or_spent' ? ['Inventory scope: **active_or_spent** (active/in-flight objects plus entities observed in Insights for this period and their referenced creatives; inactive objects without period Insights are excluded).', ''] : []), ...RESOURCES.map(name => `- ${name}: ${value.resources[name].rows.length} records, ${value.resources[name].status}, pagination exhausted: ${value.resources[name].pagination_exhausted}.`), '', 'Current inventory settings and names are observations at collection time. Historical rows with missing inventory remain in the exports. Inventory without an Insights row has unknown metrics; it is not measured zero.', '', `[Campaigns](campaigns.${extension}) · [Ad sets](adsets.${extension}) · [Ads](ads.${extension}) · [All query rows](insights.${extension})`, '', '## Separate measurement views', ''];
     if (value.source.import_context != null) lines.splice(8, 0, '', '**Imported collection; no authenticated provider read observed on this device.** The declared provider kind and versions describe the supplied data.', `Import context: ${md(canonical(value.source.import_context))}.`, '');
     if (sync.unmatched_latest_attempt) lines.push(`A newer failed request has a different or unmatched scope: ${md(canonical(sync.unmatched_latest_attempt.requested_scope))}. This explicitly selected report retains its actual saved dates.`, '');
     for (const name of RESOURCES) if (value.resources[name].errors.length) lines.push(`${name} collection errors: ${md(canonical(value.resources[name].errors))}`, '');
