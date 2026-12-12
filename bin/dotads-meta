@@ -1783,6 +1783,26 @@ function validateManifests(campaignPath, explicitBrandPath) {
         errors.push(`${label}: '${field}' must be a boolean.`);
       }
     }
+    if (as.ad_set_goal !== undefined && as.ad_set_goal !== null) {
+      if (
+        typeof as.ad_set_goal !== "object" ||
+        Array.isArray(as.ad_set_goal) ||
+        !Number.isInteger(as.ad_set_goal.type) ||
+        ![0, 1, 2].includes(as.ad_set_goal.type)
+      ) {
+        errors.push(
+          `${label}: 'ad_set_goal' must be an object with integer 'type' in {0, 1, 2} (0 = All audiences, 1 = Exclude existing + engaged, 2 = Exclude existing customers).`
+        );
+      }
+    } else if (
+      campaign?.objective === "OUTCOME_SALES" &&
+      needsConversionObject &&
+      !(parsedCampaignPromoted && as.promoted_object?.omnichannel_object)
+    ) {
+      warnings.push(
+        `${label}: missing 'ad_set_goal' (Customer lifecycle strategy); upstream meta CLI leaves it unselected in Ads Manager UI. Set "ad_set_goal": {"type": 0} (All audiences) or {"type": 2, "existing_customers_exclusions": [...]} (Acquire new customers) so dotads-meta sets it via the SDK.`
+      );
+    }
     if (as.incremental_attribution === true) {
       if (as.attribution_spec !== undefined && as.attribution_spec !== null) {
         errors.push(`${label}: cannot combine 'incremental_attribution: true' with 'attribution_spec'; choose one attribution mode.`);
@@ -2031,7 +2051,7 @@ function validateManifests(campaignPath, explicitBrandPath) {
         attrList.some((s) => String(s?.event_type || "").toUpperCase() === "VIEW_THROUGH")
       ) {
         warnings.push(
-          `${asLabel}: Website Sales guardrail: attribution_spec includes VIEW_THROUGH (1d_view) on non-CPAS website campaign '${as.optimization_goal}'; for direct website conversions prefer 7d_click + 1d_ev (CLICK_THROUGH window_days=7 + ENGAGED_VIDEO_VIEW window_days=1) without 1d_view to avoid passive view-through inflation.`
+          `${asLabel}: Website Sales guardrail: attribution_spec includes VIEW_THROUGH (1d_view) on non-CPAS website campaign '${as.optimization_goal}'; for direct website conversions prefer 7d_click + 1d_ev (CLICK_THROUGH window_days=7 + ENGAGED_VIDEO_VIEW window_days=1) without 1d_view to avoid passive view-through inflation (expected when deliberately matching legacy 3-leg winners during a pixel migration).`
         );
       }
       if (as.optimization_goal === "VALUE" && effectiveBidStrat === "LOWEST_COST_WITHOUT_CAP") {

@@ -664,6 +664,72 @@ proofs.**
    - On **Cold (`PROS`)** ad sets, exclude the `30d` warm catalog custom audience
      (`excluded_custom_audiences`) so cold spend is forced into net-new discovery.
 
+### 7.7 Owner-built reference formats, Customer lifecycle, and build lessons (`[observed, 2026-12-12]`, Numa CPAS 2)
+
+Source: owner-built Ads Manager reference `ONG - contoh` (1 campaign, 1 ad set, 3 ads) read field by field;
+account notes in `~/Documents/dotads-meta-report/numa-x-reven--bm_987516418283797/Numa CPAS 2 (act_1439612174407144)/CONFIG-CONTOH_20261212.md`.
+
+- **Fields Ads Manager writes on every CPAS catalog creative** (copy them on API builds):
+  `template_url_spec {config: {app_id: <retailer app>}}`, top-level `product_set_id`,
+  `applink_treatment: "deeplink_with_web_fallback"`, `contextual_multi_ads: OPT_IN`,
+  `product_browsing: OPT_OUT`, `media_type_automation: OPT_IN`, and
+  `url_tags: "utm_source=facebook-ca&utm_medium=seller&utm_campaign=s<shop_id>_SS_ID_FBCA_"`
+  (the shop-scoped `utm_campaign` is new versus older creatives that carry only
+  `utm_source`/`utm_medium`; whether Shopee uses it for seller attribution is `[unverified]`).
+- **Three catalog-dynamic formats as Ads Manager builds them:**
+  1. Carousel: `object_type SHARE`, `template_data {format_option: "carousel_images_multi_items", link: "http://shopee.co.id/shop/<shop_id>", multi_share_end_card: false, call_to_action SHOP_NOW}`.
+  2. **Single dynamic** (one product image per impression, chosen by Meta): the same `template_data` with
+     `show_multiple_images: false` and `force_single_link: true` (no `format_option`).
+  3. **Collection with video cover**: `object_type VIDEO`, `video_data {video_id, title, message, image_hash|image_url,
+     retailer_item_ids: ["0","0","0","0"]` (`"0"` = Meta picks the tile products dynamically),
+     `call_to_action {type: "SEE_DETAILS", value.link: "https://fb.com/canvas_doc/<canvas_id>"}`,
+     `post_click_configuration {post_click_item_headline: "{{product.name}}", post_click_item_description: "{{product.current_price strip_zeros}}"}}`.
+     Image-cover collections use `link_data` with the same keys (`object_type SHARE`).
+- **Building a collection canvas by API** `[verified API constraint]`: `POST /<page_id>/canvas_elements` and
+  `/<page_id>/canvases` need a **page** access token (`#210` with a system-user token); derive it in-process via
+  `GET /<page_id>?fields=access_token` (never print it). Elements cannot be shared between canvases
+  (`Subcode 2131015`): create video, `canvas_product_set` (`show_in_feed: true`), `canvas_button` and
+  `canvas_footer` per canvas, then publish (`is_published: true`). A canvas `GET` with the system-user token
+  fails `#3`; read it with the page token.
+- **Verified API build of the contoh collection-video spec** (2026-12-12): `create_ad_creative` with `object_type VIDEO`,
+  `video_data` (`video_id`, `title`, `message`, `image_url` only, `retailer_item_ids` pinned SKUs or `"0"`×4,
+  `call_to_action SEE_DETAILS` → `canvas_doc`, `post_click_configuration`), top-level `product_set_id`,
+  `template_url_spec`, `applink_treatment: deeplink_with_web_fallback` (app, else the retailer web PDP), the
+  Ads Manager `url_tags` and `contextual_multi_ads OPT_IN` succeeded; hot-swapping `creative_id` on a
+  scheduled ad keeps the ad and sends it back to review (`IN_PROCESS`).
+- **Audit trap — API-built creatives default to `applink_treatment` null and no `url_tags`.** An audit on
+  2026-12-12 found exactly that on three API-built collection-video creatives, and `automatic` on reused
+  2026 Jul–Nov collection creatives. Always read back `applink_treatment` and `url_tags` after a build.
+- **Classify video collections by link, not by `object_type`**: a `video_data` creative whose
+  `call_to_action.value.link` is `https://fb.com/canvas_doc/<id>` (plus `retailer_item_ids`, `product_set_id`) is a
+  **collection with video cover**, not a single video. One account's format study mislabelled 280 such creatives
+  as single video; corrected lifetime there: collection video cover ROAS 3.26 on 52.4M (best era 4.61), single
+  video deep link 2.42 (click 1.51), carousel DPA 0.73, single dynamic image 0 purchases on 1.06M `[observed]`.
+- **Social proof beats a rebuild** `[observed, one account]`: the same creator video as its original
+  creative (`creative_id` reuse, keeps likes/comments) ran ROAS ~3.9 on a category-buyer audience,
+  while a rebuilt creative with the same video and copy ran 0.73 on broad women 25–65 (different
+  audiences, so confounded, but repeated across three videos). Reuse `creative_id`; rebuild only when
+  a field must change, and then build on the existing post if the format allows (Trap 10).
+- **Attribution is immutable after ad set creation** (`Subcode 1504040`): create the ad set with the
+  final `attribution_spec`; a `/copies` ad set keeps the source attribution.
+- **Rate limit on development-tier apps** (`ads_api_access_tier: development_access`): reading every
+  field (`metadata=1` plus split retries) or many reads in a row trips `code 17 / subcode 2446079`;
+  list edges (`/<campaign>/adsets`) can stay blocked ~20 min while node reads work. Use explicit field
+  lists, check `x-business-use-case-usage`, and wait before retrying.
+- **Customer lifecycle strategy (ad set) and value rules** `[Meta, read 2026-12-12]`: ad set option
+  "Get conversions from all audiences" (default) vs "Acquire new customers" (excludes the account's
+  existing customers), plus customer-lifecycle **value rules** (bid +/− per new / existing / engaged).
+  Prerequisites: the ad account's audience definitions (`existing_customers` on `act_<id>`, UI
+  Advertising settings) and, for value rules, `audience_labels` on custom audiences and a value rule set
+  (`/act_<id>/value_rule_set`, attach with `value_rule_set_id` + `value_rules_applied`). Value rules support
+  `LOWEST_COST_WITHOUT_CAP` / `COST_CAP` only; Sales with website + in-store conversion locations is
+  excluded; CPAS (app + website) support is `[unverified]`. Observed on the audited account: definitions,
+  `account_controls`, labels and rule sets were all empty, so lifecycle options could not act and
+  delivery can drift to cheap repeat buyers. For Shopee, existing customers are the shared AdOps
+  audiences (`ShopBuyersAllTime`, `CartBuyers90D`), which are static snapshots: refresh them with Shopee
+  AdOps, and judge lifecycle changes with Breakdown → Audience segments. Do not apply "Acquire new
+  customers" to warm/RMK ad sets.
+
 ## 8. Learning rules for CPAS
 
 [proposal]

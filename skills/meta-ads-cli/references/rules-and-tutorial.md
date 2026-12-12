@@ -167,6 +167,7 @@ hidden advertiser-side "winning" switch. Use
 | **Causal Lift Optimization** | Correlational post-view/click optimization only | Ad set `"incremental_attribution": true` (`--incremental-attribution`), only for eligible goals/bids and without `attribution_spec`; this is an optimization setting, not measured causal lift |
 | **ABO Testing Budget Liquidity** | Rigid isolated ABO budgets | Campaign `"adset_budget_sharing": true` (`--adset-budget-sharing`) to share up to 20% budget across ad sets |
 | **Multi-Advertiser Placement** | Implicit auto-enrollment | Creative `"contextual_multi_ads": false` (`--no-contextual-multi-ads`) to opt out when offer isolation is required |
+| **Customer Lifecycle Strategy (`OUTCOME_SALES`)** | Omitting `ad_set_goal` on `meta ads adset create` (leaves UI radio unselected) | Ad set `"ad_set_goal": {"type": 0}` (*All audiences*, default) or `{"type": 2, "existing_customers_exclusions": ["<ca_id>"], "existing_customers_auto_exclusion_retention_days": 0}` (*Acquire new customers*); `dotads-meta deploy` switches to the Python SDK automatically when `ad_set_goal` is present |
 
 ---
 
@@ -303,6 +304,7 @@ Illustrates a standard sales CBO candidate with explicit audience opt-in and inc
       "optimization_goal": "OFFSITE_CONVERSIONS",
       "billing_event": "IMPRESSIONS",
       "custom_event_type": "PURCHASE",
+      "ad_set_goal": { "type": 0 },
       "targeting_countries": ["ID"],
       "advantage_audience": true,
       "incremental_attribution": true,
@@ -380,6 +382,7 @@ Uses `"ad_format": "AUTOMATIC_FORMAT"` on each creative to supply multiple asset
       "optimization_goal": "OFFSITE_CONVERSIONS",
       "billing_event": "IMPRESSIONS",
       "custom_event_type": "PURCHASE",
+      "ad_set_goal": { "type": 0 },
       "targeting_countries": ["ID"],
       "advantage_audience": true,
       "status": "PAUSED"
@@ -436,6 +439,7 @@ When using ad-set-level `"dynamic_creative": true`, keep exactly 1 ad in that DC
       "optimization_goal": "OFFSITE_CONVERSIONS",
       "billing_event": "IMPRESSIONS",
       "custom_event_type": "PURCHASE",
+      "ad_set_goal": { "type": 0 },
       "targeting_countries": ["ID"],
       "dynamic_creative": true,
       "status": "PAUSED"
@@ -493,6 +497,7 @@ Uses ABO with `"adset_budget_sharing": true` so each creative concept gets a ded
       "optimization_goal": "OFFSITE_CONVERSIONS",
       "billing_event": "IMPRESSIONS",
       "custom_event_type": "PURCHASE",
+      "ad_set_goal": { "type": 0 },
       "targeting_countries": ["ID"],
       "advantage_audience": true,
       "status": "PAUSED"
@@ -504,6 +509,7 @@ Uses ABO with `"adset_budget_sharing": true` so each creative concept gets a ded
       "optimization_goal": "OFFSITE_CONVERSIONS",
       "billing_event": "IMPRESSIONS",
       "custom_event_type": "PURCHASE",
+      "ad_set_goal": { "type": 0 },
       "targeting_countries": ["ID"],
       "advantage_audience": true,
       "status": "PAUSED"
@@ -652,6 +658,55 @@ Implements the observed default for Indonesia Shopee CPAS (`1 Campaign` CBO with
 Never delete or recreate a live Campaign or Ad Set when only the `AdCreative` needs remediation (for example, stripping auto-injected `da_collection` or adding `template_url_spec`). Because `AdCreative` fields are immutable after creation, bump the creative `key` in the manifest (e.g. `cr_cpas_carousel_hero_v2`), point the existing `ads[0].creative` reference to the new creative key while keeping the Campaign, Ad Set, and Ad keys unchanged, and run:
 1. `dotads-meta deploy <campaign.json> --hot-swap-creative` (dry-run: shows `SKIP` on Campaign & Ad Set, `CREATE` on the new Creative, and `HOT_SWAP_CREATIVE` on the existing Ad).
 2. After owner approval: `dotads-meta deploy <campaign.json> --hot-swap-creative --apply` (creates the new `AdCreative` via `AdAccount.create_ad_creative`, updates the existing `Ad` in-place via `Ad(ad_id).api_update(params={"creative": {"creative_id": new_cr_id}})`, and updates `.meta-state.json` automatically).
+
+### Recipe 6: Existing-Post Website COD Campaign (winning post IDs, no catalog)
+
+Use when scaling proven page posts (`object_story_id`) to a website/COD
+landing page. Pick posts from a post-ID-grouped winner read (ad names are
+unreliable labels; one post can carry several names across accounts). Setup
+checklist; the commonly forgotten items are 1, 3 and 4:
+
+1. **Customer lifecycle strategy (ad set; UI copy "Prioritize conversions from
+   people that create most value for your business").** Upstream `meta` CLI 1.3.1
+   omits `--ad-set-goal`, which leaves `ad_set_goal` as `null` and the Ads Manager
+   UI radio unselected! **Always** pass `ad_set_goal` explicitly on every
+   `OUTCOME_SALES` ad set (`dotads-meta deploy` routes it through
+   `AdAccount.create_ad_set` via the Python SDK; `AdSet.api_update` can also set
+   it in-place on an existing ad set):
+   - `"ad_set_goal": {"type": 0}` — *Get conversions from all audiences*
+     (`BROAD`, default; use while a pixel has little purchase history or when
+     repeat buyers of consumables are profitable).
+   - `"ad_set_goal": {"type": 2, "existing_customers_exclusions": ["<ca_id>"], "existing_customers_auto_exclusion_retention_days": 0}` —
+     *Acquire new customers* (exclude existing buyers; test separately once a
+     delivered-buyer custom audience exists, and judge on new-customer CPA).
+   - `"ad_set_goal": {"type": 1, ...}` — *Acquire new customers* (exclude
+     existing and engaged audiences).
+   Verify on read-back with `--fields ad_set_goal` that `ad_set_goal` is non-null.
+2. **Attribution:** `7d_click + 1d_ev` without `1d_view` (Part 2 matrix).
+   Exception: when migrating to a new pixel, keep the legacy winners'
+   `7d_click + 1d_view + 1d_ev` so the only changed variable is the pixel
+   (owner decision 2026-12-09); the validator warning is then expected.
+   Validate on the account before arguing about it: request Insights with
+   `action_attribution_windows(["7d_click","1d_view","1d_ev"])`. On a direct-web
+   COD audit (28 days, >500 purchases) 7d_click carried ~97.5%, 1d_view ~2.5%
+   and 1d_ev ~2%, so the choice barely moves the optimization signal; new
+   campaigns simply report ~2–3% fewer purchases than old 1d_view campaigns.
+3. **No catalog at ad level:** no `product_set_id`; `product_extensions`,
+   `site_extensions` and `multi_creative_post_carousel` OPT_OUT (no carousel or
+   collection "Format display options"). Existing-post creatives created by
+   `dotads-meta` read back with every `creative_features_spec` key OPT_OUT;
+   verify with `creative{product_set_id,degrees_of_freedom_spec}` on the ads.
+   If Ads Manager still shows display options, the API read is authoritative.
+4. **Region exclusions need backend data:** Insights `breakdowns(region)`
+   returns spend/clicks but no pixel purchases, so ad data alone cannot prove a
+   loss-making province. Advantage+ Audience already concentrates spend where
+   the product sells. Exclude (`excluded_geo_locations`) only on backend
+   evidence: non-serviceable COD areas, high RTS or shipping cost per province.
+5. **Conversion domain** must match the post CTA link; it cannot be read from an
+   existing video post without a Page token, so ask the owner.
+6. Budget/bid: follow the owner's Lowest Cost ceiling and bid-cap rules in
+   shared memory; a new pixel with no purchase history underdelivers on a cost
+   cap with a budget below ~5x the cap.
 
 ---
 

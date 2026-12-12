@@ -124,6 +124,9 @@ Best practices [Meta, read]:
 7. Test on a real phone: tap the preview, confirm the app opens, and confirm it shows the right product. Desktop or headless proof is not enough.
 8. After at least 24 hours, read `catalog_segment_actions` split by `7d_click` and `1d_view`, plus the pixel purchase and `InApp_VC`.
 9. For any API write, copy the owner-built source with `POST /<id>/copies` (`deep_copy=false`, and pass `start_time` inside the ad-set copy request). Journal each mutation. If a write fails with an unexplained error, do not retry it.
+10. Customer lifecycle: confirm the ad account has existing customers defined (Advertising settings; API `existing_customers` on `act_<id>`). If it is empty, the ad set's lifecycle options and value rules cannot act. Set cold ad sets to "Acquire new customers" only after the definition exists; keep warm/RMK on "all audiences". See [cpas-collaborative-ads.md](cpas-collaborative-ads.md) §7.7.
+11. After any API build, read back every creative's `applink_treatment` (`deeplink_with_web_fallback`), `url_tags` (Ads Manager writes `utm_source=facebook-ca&utm_medium=seller&utm_campaign=s<shop_id>_SS_ID_FBCA_`), `template_url_spec` and `product_set_id` against the owner reference. API-built creatives default to null here.
+12. Creative sourcing: reuse a winner's original `creative_id` (keeps social proof) before any rebuild. New creator videos: owner Drive (raw files, `with text` / `no text` variants) first; Kalodata lists the shop's affiliate videos (`/shop/detail/searchVideos`) but stores no files, and TikTok gives no video address without login, so a public no-watermark downloader was used [observed 2026-12-12]. Confirm usage rights before an ad.
 
 ## 6. What the official CLI can and cannot do [Meta, read 2026-11-18; installed `meta-ads` 1.3.1]
 

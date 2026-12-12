@@ -112,6 +112,15 @@ else
   bad "validate allowed OUTCOME_SALES ad without conversion_domain: $nodomain_out"
 fi
 
+# 4b2. ad_set_goal must be an object with integer type 0, 1 or 2
+jq '.adsets[0].ad_set_goal = {"type": 5}' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/bad-goal.json"
+goal_out="$("$CMD" validate "$WS/campaigns/bad-goal.json" 2>&1)"
+if [ "$?" -ne 0 ] && printf '%s' "$goal_out" | grep -q "'ad_set_goal' must be"; then
+  ok "validate rejects ad_set_goal with a type outside {0, 1, 2}"
+else
+  bad "validate allowed an invalid ad_set_goal: $goal_out"
+fi
+
 # 4c. DCO creative without dynamic_creative: true on ad set
 jq '.creatives[0].titles = ["Title 1", "Title 2"]' "$WS/campaigns/sample-campaign.json" > "$WS/campaigns/dco-missing-flag.json"
 dco_out="$("$CMD" validate "$WS/campaigns/dco-missing-flag.json" 2>&1)"
