@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E2",
+  "truth_basis": "platform_attributed",
+  "period_month": "2026-12",
+  "period_start": "2026-12-07",
+  "period_end": "2026-12-13",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_merchant",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "20-80"
+  },
+  "id": "exp-meta-id-cpas-2026q4-format-by-temperature",
+  "hypothesis": {
+    "prediction": "On cold marketplace-shopper audiences, single video deep link to the PDP out-converts collection (image or video cover) per spend.",
+    "alternatives": "Lifetime account history (collection best overall) holds and recent differences are creative or audience noise.",
+    "falsification": "Cold collection ads reach >= 1.5 click ROAS over 7 days at comparable spend."
+  },
+  "design": {
+    "control": "Single video deep link (cold, category-buyer and broad women)",
+    "treatment": "Collection image / collection video cover (cold and warm shop pools)",
+    "duration_days": 7,
+    "sample_events_band": "100-200",
+    "significant_edits_during_window": 3
+  },
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "confounders": [
+      "Observational split, not randomized; collection units were newer",
+      "Warm collection results were mostly 1d_view-attributed",
+      "Platform-attributed only; lifetime history (warm-pool era) pointed the other way"
+    ],
+    "reusable_takeaway": "Split format results by audience temperature: single video deep link carried about 80% of purchases and about 90% of click purchases on cold; collection only returned on warm shop pools and mostly by view, near zero on cold. Collection cover also cut CTR for the same video (about 1.3% vs 3.4%)."
+  }
+}

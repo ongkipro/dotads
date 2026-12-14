@@ -4,10 +4,13 @@
   "category": "algorithm",
   "effective_date": "2026-10-28",
   "rollout": "production",
-  "api_versions_affected": ["v26.0", "v27.0"],
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
   "era_tag": "meta:2026q4-andromeda-gem",
   "severity": "breaking_delivery",
-  "summary": "Andromeda retrieval scores every eligible ad at >1B ads/sec with full production targeting fidelity; GenRecs semantic tokens represent creative concepts; GEM transfers CTR/CVR knowledge to real-time rankers.",
+  "summary": "Andromeda (retrieval; 10x more complex in Q3 2026 at equal compute, +1.37% conversions Facebook), GEM (foundation model teaching rankers; reads 2x longer history; +5.8% FB / +4.1% IG / +1.6% offsite conversions for targeted users) and GenRecs (LLM semantic tokens per ad: brand, colour, fit, style; generative retrieval on FB Feed ~+2%). Meta: more ads/variations considered per person; low-signal and deep-funnel campaigns borrow GEM click learning; new ads and refreshed creative get a faster start. Applied automatically, no setting.",
   "invalidation_scope": {
     "downgrade_status": "WATCH_ERA_SHIFT",
     "applies_to_before": "2026-10-28"
@@ -18,7 +21,13 @@
       "title": "Meta Andromeda, GenRecs & GEM Retrieval/Ranking Architecture",
       "date": "2026-10-28",
       "url": "https://engineering.fb.com/"
+    },
+    {
+      "type": "official_blog",
+      "title": "Inside the Three New AI innovations in Ads Ranking Improving your Ad Performance",
+      "date": "2026-10-28",
+      "url": "https://business.meta.com/news/three-new-ai-innovations-in-ads-ranking/"
     }
   ],
-  "last_verified": "2026-12-02"
+  "last_verified": "2026-12-13"
 }

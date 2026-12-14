@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E1",
+  "truth_basis": "platform_attributed",
+  "period_month": "2026-12",
+  "period_start": "2026-12-07",
+  "period_end": "2026-12-13",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_merchant",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "20-80"
+  },
+  "id": "exp-meta-id-cpas-2026q4-same-audience-overlap",
+  "hypothesis": {
+    "prediction": "Adding a new campaign with proven originals on the same custom audience as a running winner adds efficient volume.",
+    "alternatives": "The new campaign competes with the winner in the same auctions and pays a higher price during learning.",
+    "falsification": "The new campaign's CPM and CPC stay within 20% of the winner's on the same audience."
+  },
+  "design": {
+    "control": "Running winner campaign on category-buyer custom audience",
+    "treatment": "New campaign, same custom audience, two other original winning creatives",
+    "duration_days": 1,
+    "sample_events_band": "0-10",
+    "significant_edits_during_window": 0
+  },
+  "outcome": {
+    "verdict": "REFUTED",
+    "confounders": [
+      "One day of learning only",
+      "Creatives differed from the winner's",
+      "The same originals did win earlier in campaigns on a different audience (broad women)"
+    ],
+    "reusable_takeaway": "A second campaign on the winner's exact audience paid about 1.8x CPM and 2.8x CPC and returned about one-quarter of the winner's ROAS; the winner kept its pace. Prefer scaling the winner or separating audiences over stacking campaigns on one custom audience."
+  }
+}

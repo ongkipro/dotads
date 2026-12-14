@@ -25,6 +25,18 @@ Build in this order of preference:
 The AI duplicates the owner-built source with the Graph `/copies` edge (§5, step 9). It never rebuilds CPAS fields from a recipe.
 Whoever builds the campaign, read the live source (campaign → ad set → ad → creative) first and record its IDs in the account `NOTES.md`.
 
+## 0b. Adaptive configuration protocol (keep CPAS config current as Meta changes)
+
+Meta adds, renames and retires creative feature keys and defaults without notice (an Ads Manager save on 2026-12-13 dropped about 25 feature keys from one creative and wrote a new `format_transformation_spec`). Never freeze a field list from memory; derive it from live owner-built references every time.
+
+1. **Reference first.** Before a build, read the latest owner-built reference live (campaign → ad set → ad → creative) — e.g. a `contoh` campaign or an ad the owner just edited in Ads Manager — and diff it field by field against the planned spec. The owner's newest UI edit wins over older recipes.
+2. **Era check.** Run `dotads changelog list --platform meta` and `dotads changelog watch`; read any entry newer than the reference. Label third-party claims as unverified until a Meta page or a live read-back confirms them.
+3. **Mirror, don't invent.** Copy reference blocks verbatim (`degrees_of_freedom_spec`, `format_transformation_spec`, `ad_set_goal`, attribution, `regional_regulated_categories`); change only the content fields (video, copy, title, thumbnail). Strip keys Meta rejects on create (Trap 9) instead of guessing replacements.
+4. **Validate, build, read back.** `validate_only` every ad, then read back each ad set (`ad_set_goal`, `start_time`, targeting, attribution) and creative (`applink_treatment`, `url_tags`, `omnichannel_link_spec`, `format_transformation_spec`, feature flags) against the reference.
+5. **Audit the whole account after every change.** One read-only pass: budgets, schedule, lifecycle, omnichannel, deep link, duplicates (one video per active ad), rule exceptions. Keep the audit script and its JSON output in the account workspace.
+6. **Roll out with a control.** When the owner introduces a new setting, apply it to new or scheduled ads and keep at least one twin ad without it in the same ad set; judge on click purchases and app content views per click before extending it to winners. Winners are not edited.
+7. **Write back.** Record the diff, the read-back and the result in the account `NOTES.md`; promote only the de-identified mechanism to this skill and `knowledge/`; add a changelog entry when the change is platform-wide and dated.
+
 ## 1. Three products share the word "Shopee ads"
 
 | Product | Where it runs | Notes |
@@ -124,8 +136,10 @@ Best practices [Meta, read]:
 7. Test on a real phone: tap the preview, confirm the app opens, and confirm it shows the right product. Desktop or headless proof is not enough.
 8. After at least 24 hours, read `catalog_segment_actions` split by `7d_click` and `1d_view`, plus the pixel purchase and `InApp_VC`.
 9. For any API write, copy the owner-built source with `POST /<id>/copies` (`deep_copy=false`, and pass `start_time` inside the ad-set copy request). Journal each mutation. If a write fails with an unexplained error, do not retry it.
+10b. Structure [owner rule]: minimum 1 campaign – 1 ad set – 2 ads; cold prospecting uses single video deep link to the PDP, collection only on warm pools; winners are left alone, weak or learning-limited units are re-adjusted daily.
+10a. Scheduling [owner rule]: set a new ad set's `start_time` to 23:45 local time the evening before (pass it in the create or `/copies` request; it cannot be edited after an ad set has started), so ads are approved and delivering at 00:00.
 10. Customer lifecycle: confirm the ad account has existing customers defined (Advertising settings; API `existing_customers` on `act_<id>`). If it is empty, the ad set's lifecycle options and value rules cannot act. Set cold ad sets to "Acquire new customers" only after the definition exists; keep warm/RMK on "all audiences". See [cpas-collaborative-ads.md](cpas-collaborative-ads.md) §7.7.
-11. After any API build, read back every creative's `applink_treatment` (`deeplink_with_web_fallback`), `url_tags` (Ads Manager writes `utm_source=facebook-ca&utm_medium=seller&utm_campaign=s<shop_id>_SS_ID_FBCA_`), `template_url_spec` and `product_set_id` against the owner reference. API-built creatives default to null here.
+11. After any API build, read back every ad set's `ad_set_goal` (API-created ad sets without it read back as None and the lifecycle radio stays unselected; set `{"type": 0}`), and every creative's `applink_treatment` (`deeplink_with_web_fallback`), `url_tags` (Ads Manager writes `utm_source=facebook-ca&utm_medium=seller&utm_campaign=s<shop_id>_SS_ID_FBCA_`), `template_url_spec` and `product_set_id` against the owner reference. API-built creatives default to null here.
 12. Creative sourcing: reuse a winner's original `creative_id` (keeps social proof) before any rebuild. New creator videos: owner Drive (raw files, `with text` / `no text` variants) first; Kalodata lists the shop's affiliate videos (`/shop/detail/searchVideos`) but stores no files, and TikTok gives no video address without login, so a public no-watermark downloader was used [observed 2026-12-12]. Confirm usage rights before an ad.
 
 ## 6. What the official CLI can and cannot do [Meta, read 2026-11-18; installed `meta-ads` 1.3.1]

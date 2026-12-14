@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E2",
+  "truth_basis": "platform_attributed",
+  "period_month": "2026-12",
+  "period_start": "2026-12-07",
+  "period_end": "2026-12-13",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_merchant",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "20-80"
+  },
+  "id": "exp-meta-id-cpas-2026q4-original-post-vs-rebuild",
+  "hypothesis": {
+    "prediction": "The same creator video performs better as its original creative (existing post with likes/comments) than as a newly built creative on a new post.",
+    "alternatives": "Audience or campaign age, not the post, explains the gap.",
+    "falsification": "A rebuilt creative on a comparable audience reaches the original's click ROAS within the same week."
+  },
+  "design": {
+    "control": "Original creative_id reused (single video deep link to the PDP)",
+    "treatment": "Rebuilt creative, same video/copy/link, new post",
+    "duration_days": 3,
+    "sample_events_band": "10-50",
+    "significant_edits_during_window": 1
+  },
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "confounders": [
+      "Treatment ran on broader audiences (all women / broad) than the control's category-buyer audience",
+      "Three creatives, one account, ~3 days, platform-attributed only"
+    ],
+    "reusable_takeaway": "Reuse a winner's original creative_id before rebuilding; rebuilt posts of the same videos ran at roughly one-fifth of the originals' click ROAS (about 0.7 vs about 3.5-4)."
+  }
+}

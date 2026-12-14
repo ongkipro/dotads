@@ -171,8 +171,9 @@ test("dotads CLI and dotads-reconcile run offline cleanly in an isolated temp ho
     const q = spawnSync(process.execPath, [path.join(ROOT, "bin/dotads"), "learn", "query", "--platform", "meta", "--market", "ID", "--json"], { encoding: "utf8", env });
     assert.equal(q.status, 0, q.stderr);
     const parsed = JSON.parse(q.stdout);
-    assert.equal(parsed.verdicts.SUPPORTED, 1);
-    assert.equal(parsed.verdicts.REFUTED, 1);
+    // corpus grows over time: assert both outcomes stay represented, not exact counts
+    assert.ok(parsed.verdicts.SUPPORTED >= 1);
+    assert.ok(parsed.verdicts.REFUTED >= 1);
 
     const rec = spawnSync(path.join(ROOT, "bin/dotads-reconcile"), [], { encoding: "utf8", env });
     assert.equal(rec.status, 0, rec.stderr + rec.stdout);

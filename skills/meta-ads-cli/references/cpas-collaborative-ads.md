@@ -700,23 +700,47 @@ account notes in `~/Documents/dotads-meta-report/numa-x-reven--bm_98751641828379
 - **Audit trap — API-built creatives default to `applink_treatment` null and no `url_tags`.** An audit on
   2026-12-12 found exactly that on three API-built collection-video creatives, and `automatic` on reused
   2026 Jul–Nov collection creatives. Always read back `applink_treatment` and `url_tags` after a build.
+- **Ad experiences on a single video deep-link creative (owner-built in Ads Manager, read 2026-12-13)**: enabling
+  Ad sources "Website highlights" + Format display options (single, carousel, collection) wrote
+  `creative_features_spec.site_extensions: OPT_IN` and `format_transformation_spec: [{data_source: [site_links], format: carousel},
+  {data_source: [], format: photo_collage}, {data_source: [site_links], format: sa_collection}, {data_source: [site_links], format: video_slideshow}]`;
+  deep link, `omnichannel_link_spec` and `url_tags` stayed unchanged. The UI's "Reveal details over time" still read
+  `reveal_details_over_time: OPT_OUT` and no spotlight key is exposed on v26 — verify interactive toggles in the UI.
+  Site-link formats may route taps to retailer web pages: compare app content views per click and click purchases
+  against a twin ad without the experiences before rolling it out.
 - **Classify video collections by link, not by `object_type`**: a `video_data` creative whose
   `call_to_action.value.link` is `https://fb.com/canvas_doc/<id>` (plus `retailer_item_ids`, `product_set_id`) is a
   **collection with video cover**, not a single video. One account's format study mislabelled 280 such creatives
   as single video; corrected lifetime there: collection video cover ROAS 3.26 on 52.4M (best era 4.61), single
   video deep link 2.42 (click 1.51), carousel DPA 0.73, single dynamic image 0 purchases on 1.06M `[observed]`.
+- **Format by audience temperature** `[observed, one account, 7d 2026-12-07..13]`: single video deep link to the PDP
+  brought 79% of purchases (82 of 90 click purchases) on cold audiences; collection (image or video cover) only
+  returned on warm shop/RMK pools and mostly by `1d_view`, and was near zero on cold (0 on 117k, 0.35 ROAS on 228k).
+  A lifetime format table can mislead when the winning era ran collections on warm pools: split by audience.
 - **Social proof beats a rebuild** `[observed, one account]`: the same creator video as its original
   creative (`creative_id` reuse, keeps likes/comments) ran ROAS ~3.9 on a category-buyer audience,
   while a rebuilt creative with the same video and copy ran 0.73 on broad women 25–65 (different
   audiences, so confounded, but repeated across three videos). Reuse `creative_id`; rebuild only when
   a field must change, and then build on the existing post if the format allows (Trap 10).
+- **Advantage+ audience suggestions by API**: with `targeting_automation.advantage_audience: 1`, `age_range`,
+  `genders` and included `custom_audiences` act as suggestions (hard: geo, `age_min`, exclusions, `age_max` 65).
+  Meta strips `individual_setting {age, gender}` on update when `genders` / `age_range` are present, so do not
+  treat its absence in a read-back as a failure. Copying an owner-built ad set (`/copies`) and then updating
+  only `targeting` keeps the hidden UI defaults (`VOLUNTARY_VERIFICATION`, `targeting_optimization_types`).
+- **Breakdowns under-report CPAS value** `[observed]`: placement, age/gender and hourly breakdowns returned
+  `catalog_segment_value` at roughly a quarter of the unbroken total (account ROAS 0.70 vs ~2.9), and region
+  returned no purchases. Use breakdowns only for relative comparison inside one pull.
+- **Marketplace sales as a creative pre-screen** `[observed, one account]`: creators whose TikTok Shop videos
+  sold most for the brand (Kalodata shop-video ranking) were also the Meta CPAS winners (top two by TikTok
+  sales = top two by Meta click ROAS).
 - **Attribution is immutable after ad set creation** (`Subcode 1504040`): create the ad set with the
   final `attribution_spec`; a `/copies` ad set keeps the source attribution.
 - **Rate limit on development-tier apps** (`ads_api_access_tier: development_access`): reading every
   field (`metadata=1` plus split retries) or many reads in a row trips `code 17 / subcode 2446079`;
-  list edges (`/<campaign>/adsets`) can stay blocked ~20 min while node reads work. Use explicit field
-  lists, check `x-business-use-case-usage`, and wait before retrying.
-- **Customer lifecycle strategy (ad set) and value rules** `[Meta, read 2026-12-12]`: ad set option
+  list edges (`/<campaign>/adsets`) can stay blocked ~20 min while node reads work (observed blocks 2–20 min). Use explicit field
+  lists, read `x-business-use-case-usage.estimated_time_to_regain_access` (minutes) before retrying, and wait
+  ~10 min when unknown. The lasting fix is Ads API Standard Access for the app.
+- **Customer lifecycle strategy (ad set) and value rules** `[Meta, read 2026-12-12]`: the ad set setting is readable and writable as `ad_set_goal` (`{"type": 0}` = Get conversions from all audiences; `type: 2` + `existing_customers_exclusions` = Acquire new customers). ad set option
   "Get conversions from all audiences" (default) vs "Acquire new customers" (excludes the account's
   existing customers), plus customer-lifecycle **value rules** (bid +/− per new / existing / engaged).
   Prerequisites: the ad account's audience definitions (`existing_customers` on `act_<id>`, UI

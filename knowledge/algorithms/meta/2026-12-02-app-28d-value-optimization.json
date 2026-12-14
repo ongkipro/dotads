@@ -1,0 +1,30 @@
+{
+  "id": "meta-2026-12-02-app-28d-value-optimization",
+  "platform": "meta",
+  "category": "algorithm",
+  "effective_date": "2026-12-02",
+  "rollout": "gradual",
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
+  "era_tag": "meta:2026q4-app-28d-value",
+  "severity": "info",
+  "summary": "App campaigns (eligible Android; iOS in testing) can optimize in-app purchase value over a 28-day window beside 7-day. Not for website or marketplace (CPAS website+app) Sales campaigns. Compare 7d vs 28d only on the same 28-day ROAS source, test >= 4 weeks.",
+  "invalidation_scope": {
+    "downgrade_status": "WATCH_ERA_SHIFT",
+    "applies_to_before": "2026-12-02",
+    "applies_to_objectives": [
+      "OUTCOME_APP_PROMOTION"
+    ]
+  },
+  "sources": [
+    {
+      "type": "official_blog",
+      "title": "How Updates to Meta's AI Models Help App Advertisers Optimize for Longer-Term Value",
+      "date": "2026-12-02",
+      "url": "https://business.meta.com/news/28d-app-value-optimzation/"
+    }
+  ],
+  "last_verified": "2026-12-13"
+}

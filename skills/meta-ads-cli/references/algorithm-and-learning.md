@@ -1,6 +1,6 @@
 # Meta delivery, measurement and learning considerations
 
-Reviewed **2026-11-13**. Read this before turning account evidence into a
+Reviewed **2026-11-13**, updated **2026-12-13** (§8). Read this before turning account evidence into a
 hypothesis, experiment or campaign change. It explains what Meta has published
 about its delivery and measurement systems and what that implies for
 `dotads-meta` learning. Tracking implementation belongs to
@@ -250,7 +250,24 @@ Platform APIs, ranking models, and market economics evolve continuously. Never f
 3. **Test as a controlled hypothesis:** Record the hypothesis in the account's private `memory/ads-memory.json` (`dotads-meta learn record`), run across at least 1–3 full diurnal cycles (`24–72h`), and reconcile with backend contribution margin.
 4. **Promote only generalizable mechanisms:** Keep account-specific figures, product winners, and temporary workarounds in the private workspace (`NOTES.md` / `MEMORY.md`). Promote only de-identified, repeatable **mechanisms and decision trees** into shared skills and memory—always framed as adaptable baselines that future evidence can refine or supersede.
 
+## 8. December 2026 updates and what they change for CPAS / Shopee (reviewed 2026-12-13)
+
+| Date | Change | Label | Practical effect |
+|---|---|---|---|
+| 2026-10-28 | Andromeda 10x more complex in Q3 at equal compute (+1.37% conv. FB); GEM reads 2x longer history; GenRecs generative retrieval on FB Feed (~+2% conv.) | Meta | Automatic. "New ads, refreshed creative and new products get on a faster track"; low-signal campaigns borrow GEM click learning. |
+| 2026-12-02 | 28-day in-app purchase value window (Android app campaigns; iOS testing) | Meta | App campaigns only; **not** CPAS website+app Sales. |
+| 2026-12-04 | Long Memory Search Modeling: ranking retrieves a diverse set of relevant older engagement (weekly summaries), not only recent activity; +1% CTR, +1.2% CVR FB Feed/Reels | Meta via press | No setting. Long, clean conversion history and several distinct reasons to buy in creative matter more. |
+| 2026-11-04 (v27) | `product_extensions` may auto-enable on new creatives that do not set it; device-targeted Sales ad sets get "other mobile devices" by default | Meta | For PDP deep-link singles send `product_extensions` OPT_OUT when calling v27+ (SDK 26.x calls v26 and is unaffected). |
+| Dec 2026 | Collection carousels in Reels by default; value-rule placement cut capped at 50% | third-party, unconfirmed | Check format display options on catalog ads before trusting Reels collection results. |
+
+Local reading for marketplace CPAS (one account, platform-attributed, see `knowledge/experiments/meta/exp-meta-id-cpas-2026q4-*`):
+- Faster cold start for new ads does **not** replace social proof: original posts beat rebuilt posts of the same video by a wide margin.
+- Retrieval considers more of your ads per person, so a second campaign on the **same custom audience** as a winner competes with it (higher CPM/CPC) instead of adding reach. Separate audiences or scale the winner.
+- Split format results by audience temperature before using lifetime tables; on cold shoppers single video deep link out-converted collection.
+- Breakdown rows under-report `catalog_segment_value`; compare placements or demographics only relatively.
+
 ## Sources (retrieved 2026-11-13)
+- [Three new AI innovations in ads ranking](https://business.meta.com/news/three-new-ai-innovations-in-ads-ranking/) (Meta, 2026-10-28) · [28-day app value optimization](https://business.meta.com/news/28d-app-value-optimzation/) (Meta, 2026-12-02) · Long Memory Search Modeling (Engineering at Meta, 2026-12-04, via [press](https://thethreshold.report/story/2026-12-05-meta-says-long-memory-ad-ranking-lifted-facebook-click))
 
 - [Marketing API v27.0 changelog](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version27.0/) · [Marketing API v26.0 changelog](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version26.0/)
 - [Andromeda 2026](https://engineering.fb.com/2026/10/28/ml-applications/meta-andromeda-next-gen-ads-retrieval-gpu-co-design/) · [GEM 2026](https://engineering.fb.com/2026/10/13/ml-applications/metas-generative-ads-model-gem-scaling-the-central-model-and-compute-engine-for-frontier-ads-ai/) · [GenRecs tokenization](https://engineering.fb.com/2026/10/19/ml-applications/genrecs-tokenization-transforming-ads-recommendation-at-meta-with-stable-model-vocabulary/)
