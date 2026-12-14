@@ -667,7 +667,7 @@ proofs.**
 ### 7.7 Owner-built reference formats, Customer lifecycle, and build lessons (`[observed, 2026-12-12]`, Numa CPAS 2)
 
 Source: owner-built Ads Manager reference `ONG - contoh` (1 campaign, 1 ad set, 3 ads) read field by field;
-account notes in `~/Documents/dotads-meta-report/numa-x-reven--bm_987516418283797/Numa CPAS 2 (act_1439612174407144)/CONFIG-CONTOH_20261212.md`.
+account notes in that account's private workspace (`CONFIG-CONTOH_20261212.md`; account and business IDs stay there).
 
 - **Fields Ads Manager writes on every CPAS catalog creative** (copy them on API builds):
   `template_url_spec {config: {app_id: <retailer app>}}`, top-level `product_set_id`,
@@ -740,8 +740,8 @@ account notes in `~/Documents/dotads-meta-report/numa-x-reven--bm_98751641828379
   list edges (`/<campaign>/adsets`) can stay blocked ~20 min while node reads work (observed blocks 2–20 min). Use explicit field
   lists, read `x-business-use-case-usage.estimated_time_to_regain_access` (minutes) before retrying, and wait
   ~10 min when unknown. The lasting fix is Ads API Standard Access for the app.
-- **Customer lifecycle strategy (ad set) and value rules** `[Meta, read 2026-12-12]`: the ad set setting is readable and writable as `ad_set_goal` (`{"type": 0}` = Get conversions from all audiences; `type: 2` + `existing_customers_exclusions` = Acquire new customers). ad set option
-  "Get conversions from all audiences" (default) vs "Acquire new customers" (excludes the account's
+- **Customer lifecycle strategy (ad set) and value rules** `[Meta, read 2026-12-12]`: the ad set setting is readable and writable as `ad_set_goal` (`{"type": 0}` = Get conversions from all audiences; `type: 2` + `existing_customers_exclusions` = Acquire new customers). The UI options are
+  "Get conversions from all audiences" (default) and "Acquire new customers" (excludes the account's
   existing customers), plus customer-lifecycle **value rules** (bid +/− per new / existing / engaged).
   Prerequisites: the ad account's audience definitions (`existing_customers` on `act_<id>`, UI
   Advertising settings) and, for value rules, `audience_labels` on custom audiences and a value rule set
