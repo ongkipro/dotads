@@ -1,0 +1,466 @@
+#!/usr/bin/env node
+/**
+ * dotads-google — offline Google Ads manifest validation, dry-run planning and diagnostics.
+ * Network access, credentials and mutations are intentionally outside this command surface.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+
+const API_VERSION = "v26.2";
+const CHANNELS = new Set(["SEARCH", "DISPLAY", "SHOPPING", "PERFORMANCE_MAX", "VIDEO"]);
+const STATUSES = new Set(["PAUSED", "ENABLED", "REMOVED"]);
+const CONSENT_STATUSES = new Set(["GRANTED", "DENIED"]);
+const MATCH_TYPES = new Set(["EXACT", "PHRASE", "BROAD"]);
+const BIDDING = new Set(["MANUAL_CPC", "MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE", "TARGET_CPA", "TARGET_ROAS"]);
+
+function usage(exitCode = 0) {
+  const text = `Usage: dotads-google <command> [options]
+
+Commands:
+  validate <campaign.json> [--json]
+      Validate one Google Ads campaign manifest offline.
+  plan <campaign.json> [--json]
+      Emit an ordered validate-only creation plan. --apply is rejected.
+  diagnose <campaign.json> [--json]
+      Inspect one manifest offline and print read-only diagnostic GAQL queries.
+  doctor [--json]
+
+Manifest contract:
+  schema_version: 1; customer.customer_id and optional customer.login_customer_id are
+  distinct 10-digit IDs without hyphens. Budgets use integer micros: amount_micros or
+  total_amount_micros, never decimal major-unit fields. measurement.consent_mode_v2
+  declares explicit ad_user_data and ad_personalization values (GRANTED or DENIED).
+`;
+  (exitCode === 0 ? process.stdout : process.stderr).write(text);
+  process.exit(exitCode);
+}
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function readJson(file) {
+  let data;
+  try {
+    data = fs.readFileSync(file, "utf8");
+  } catch {
+    fail(`cannot read manifest: ${file}`);
+  }
+  try {
+    return JSON.parse(data);
+  } catch (error) {
+    fail(`invalid JSON in ${path.basename(file)}: ${error.message}`);
+  }
+}
+
+function object(value, label) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail(`${label} must be an object`);
+  return value;
+}
+
+function id10(value, label) {
+  if (typeof value !== "string" || !/^\d{10}$/.test(value)) {
+    fail(`${label} must be a 10-digit Google Ads customer ID without hyphens`);
+  }
+  return value;
+}
+
+function positiveMicros(value, label) {
+  if (!Number.isSafeInteger(value) || value <= 0) fail(`${label} must be a positive integer number of micros`);
+  return value;
+}
+
+function stringList(values, label, minimum) {
+  if (!Array.isArray(values) || values.length < minimum || values.some((value) => typeof value !== "string" || !value.trim())) {
+    fail(`${label} must contain at least ${minimum} non-empty string(s)`);
+  }
+  return values.map((value) => value.trim());
+}
+
+function validateManifest(manifest) {
+  const errors = [];
+  const warnings = [];
+  const check = (fn) => {
+    try {
+      fn();
+    } catch (error) {
+      errors.push(error.message);
+    }
+  };
+  const readObject = (value, label) => {
+    try {
+      return object(value, label);
+    } catch (error) {
+      errors.push(error.message);
+      return undefined;
+    }
+  };
+
+  check(() => {
+    object(manifest, "manifest");
+    if (manifest.schema_version !== 1) fail("schema_version must be 1");
+    for (const key of ["schema_version", "customer", "measurement", "campaign", "ad_groups"]) {
+      if (!(key in manifest)) fail(`missing required top-level key: ${key}`);
+    }
+    const allowed = new Set(["schema_version", "customer", "measurement", "campaign", "ad_groups", "notes"]);
+    for (const key of Object.keys(manifest)) {
+      if (!allowed.has(key)) fail(`unknown top-level key: ${key}`);
+    }
+  });
+  if (errors.length) return { errors, warnings };
+
+  const customer = readObject(manifest.customer, "customer");
+  if (customer) {
+    check(() => {
+      id10(customer.customer_id, "customer.customer_id");
+    });
+    check(() => {
+      if (customer.login_customer_id !== undefined) id10(customer.login_customer_id, "customer.login_customer_id");
+    });
+    check(() => {
+      if (customer.login_customer_id && customer.login_customer_id === customer.customer_id) {
+        fail("MCC isolation: customer.login_customer_id must be the distinct manager account, not the target client customer_id");
+      }
+    });
+    check(() => {
+      if (!/^[A-Z]{3}$/.test(customer.currency_code || "")) fail("customer.currency_code must be a three-letter ISO-style uppercase code");
+    });
+    check(() => {
+      if (typeof customer.time_zone !== "string" || !customer.time_zone.includes("/")) fail("customer.time_zone must be an IANA timezone such as Asia/Jakarta");
+    });
+    if (!customer.login_customer_id) warnings.push("login_customer_id is absent: direct-client authentication is assumed; manager access must declare the MCC ID explicitly");
+  }
+
+  const measurement = readObject(manifest.measurement, "measurement");
+  const consent = measurement && Object.hasOwn(measurement, "consent_mode_v2")
+    ? readObject(measurement.consent_mode_v2, "measurement.consent_mode_v2")
+    : null;
+  check(() => {
+    if (measurement && !consent) fail("measurement.consent_mode_v2 is required before conversion measurement planning");
+  });
+  if (consent) {
+    for (const key of ["ad_user_data", "ad_personalization"]) {
+      check(() => {
+        if (!CONSENT_STATUSES.has(consent[key])) fail(`consent_mode_v2.${key} must be explicitly GRANTED or DENIED, not missing/unknown`);
+      });
+    }
+    if (consent.ad_user_data === "DENIED" || consent.ad_personalization === "DENIED") {
+      warnings.push("one or more consent signals are DENIED: measurement eligibility and modeling are restricted; do not silently treat uploaded user data as consented");
+    }
+  }
+  check(() => {
+    const actions = measurement?.conversion_actions;
+    if (measurement && (!Array.isArray(actions) || actions.length === 0)) fail("measurement.conversion_actions must be a non-empty array");
+  });
+  if (Array.isArray(measurement?.conversion_actions)) {
+    const primary = [];
+    measurement.conversion_actions.forEach((action, index) => {
+      const label = `conversion_actions[${index}]`;
+      check(() => {
+        object(action, label);
+        if (!action.name || typeof action.name !== "string") fail(`${label}.name is required`);
+        if (!action.category || typeof action.category !== "string" || !/^[A-Z_]+$/.test(action.category)) fail(`${label}.category must use an uppercase API enum-style value`);
+        if (typeof action.primary !== "boolean") fail(`${label}.primary must be boolean`);
+      });
+      if (action?.primary) primary.push(index);
+    });
+    if (primary.length !== 1) errors.push(`exactly one primary conversion action is required; found ${primary.length}`);
+  }
+
+  const campaign = readObject(manifest.campaign, "campaign");
+  if (campaign) {
+    check(() => {
+      if (!campaign.name || typeof campaign.name !== "string") fail("campaign.name is required");
+      if (!CHANNELS.has(campaign.channel)) fail(`campaign.channel must be one of ${[...CHANNELS].join(", ")}`);
+      if (!STATUSES.has(campaign.status)) fail("campaign.status must be PAUSED, ENABLED or REMOVED");
+    });
+    if (campaign.status !== "PAUSED") warnings.push("offline planning is limited to PAUSED campaigns; ENABLED/REMOVED input is diagnostic input, not creation approval");
+    check(() => {
+      const budget = object(campaign.budget, "campaign.budget");
+      const hasDaily = Object.hasOwn(budget, "amount_micros");
+      const hasTotal = Object.hasOwn(budget, "total_amount_micros");
+      for (const bad of ["amount", "daily_budget", "budget_amount", "amount_idr", "amount_usd"]) {
+        if (Object.hasOwn(budget, bad)) fail(`campaign.budget.${bad} is a major-unit/ambiguous field; use integer micros instead`);
+      }
+      if (hasDaily === hasTotal) fail("campaign.budget must set exactly one of amount_micros or total_amount_micros");
+      if (hasDaily) positiveMicros(budget.amount_micros, "campaign.budget.amount_micros");
+      if (hasTotal) positiveMicros(budget.total_amount_micros, "campaign.budget.total_amount_micros");
+    });
+    if (campaign.budget?.amount_micros && campaign.budget.amount_micros < 1_000_000) warnings.push("amount_micros is below one currency unit; account minimums vary by currency and are not inferred here");
+    check(() => {
+      const bidding = object(campaign.bidding, "campaign.bidding");
+      if (!BIDDING.has(bidding.strategy)) fail(`campaign.bidding.strategy must be one of ${[...BIDDING].join(", ")}`);
+      if (bidding.target_cpa_micros !== undefined) positiveMicros(bidding.target_cpa_micros, "campaign.bidding.target_cpa_micros");
+      if (bidding.target_roas !== undefined && (typeof bidding.target_roas !== "number" || bidding.target_roas <= 0 || !Number.isFinite(bidding.target_roas))) fail("campaign.bidding.target_roas must be a positive finite number");
+    });
+  }
+
+  if (!Array.isArray(manifest.ad_groups) || manifest.ad_groups.length === 0) errors.push("ad_groups must be a non-empty array");
+  const names = new Set();
+  (Array.isArray(manifest.ad_groups) ? manifest.ad_groups : []).forEach((group, index) => {
+    const label = `ad_groups[${index}]`;
+    check(() => object(group, label));
+    if (!group || typeof group !== "object") return;
+    if (!group.name || typeof group.name !== "string") errors.push(`${label}.name is required`);
+    else {
+      const key = group.name.toLowerCase();
+      if (names.has(key)) errors.push(`${label}.name duplicates another ad group`);
+      names.add(key);
+    }
+    if (group.cpc_bid_micros !== undefined) {
+      try {
+        positiveMicros(group.cpc_bid_micros, `${label}.cpc_bid_micros`);
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
+    if (!Array.isArray(group.keywords)) errors.push(`${label}.keywords must be an array`);
+    else {
+      const keywordKeys = new Set();
+      group.keywords.forEach((keyword, kindex) => {
+        const klabel = `${label}.keywords[${kindex}]`;
+        if (!keyword || typeof keyword.text !== "string" || !keyword.text.trim()) errors.push(`${klabel}.text is required`);
+        else {
+          const key = keyword.text.trim().toLowerCase();
+          if (keywordKeys.has(key)) errors.push(`${klabel} duplicates keyword text within the ad group`);
+          keywordKeys.add(key);
+        }
+        if (!MATCH_TYPES.has(keyword?.match_type)) errors.push(`${klabel}.match_type must be EXACT, PHRASE or BROAD`);
+      });
+    }
+    if (!Array.isArray(group.ads) || group.ads.length === 0) errors.push(`${label}.ads must be a non-empty array`);
+    else {
+      group.ads.forEach((ad, aindex) => {
+        const alabel = `${label}.ads[${aindex}]`;
+        try {
+          stringList(ad?.headlines, `${alabel}.headlines`, 1);
+          stringList(ad?.descriptions, `${alabel}.descriptions`, 1);
+        } catch (error) {
+          errors.push(error.message);
+        }
+        if (!Array.isArray(ad?.final_urls) || ad.final_urls.length === 0) errors.push(`${alabel}.final_urls must be a non-empty array`);
+        else {
+          ad.final_urls.forEach((url, uindex) => {
+            try {
+              const parsed = new URL(url);
+              if (parsed.protocol !== "https:") throw new Error("not HTTPS");
+              if (parsed.username || parsed.password) throw new Error("contains URL credentials");
+            } catch (error) {
+              errors.push(`${alabel}.final_urls[${uindex}] must be an HTTPS URL without embedded credentials (${error.message})`);
+            }
+          });
+        }
+      });
+    }
+  });
+  return { errors, warnings };
+}
+
+function resourcePlan(manifest) {
+  const customer = manifest.customer.customer_id;
+  const operations = [
+    {
+      order: 1,
+      service: "CampaignBudgetService",
+      operation: "create",
+      resource: {
+        resource_name: `customers/${customer}/campaignBudgets/-1`,
+        explicitly_shared: false,
+        ...(manifest.campaign.budget.amount_micros ? { amount_micros: manifest.campaign.budget.amount_micros } : { total_amount_micros: manifest.campaign.budget.total_amount_micros }),
+      },
+    },
+    {
+      order: 2,
+      service: "CampaignService",
+      operation: "create",
+      resource: {
+        name: manifest.campaign.name,
+        advertising_channel_type: manifest.campaign.channel,
+        status: "PAUSED",
+        campaign_budget: `customers/${customer}/campaignBudgets/-1`,
+      },
+    },
+  ];
+  let order = 3;
+  manifest.ad_groups.forEach((group, groupIndex) => {
+    operations.push({
+      order: order++,
+      service: "AdGroupService",
+      operation: "create",
+      resource: {
+        name: group.name,
+        campaign: `customers/${customer}/campaigns/-1`,
+        ...(group.cpc_bid_micros ? { cpc_bid_micros: group.cpc_bid_micros } : {}),
+      },
+    });
+    group.keywords.forEach((keyword) => {
+      operations.push({
+        order: order++,
+        service: "AdGroupCriterionService",
+        operation: "create",
+        resource: {
+          ad_group: `customers/${customer}/adGroups/-${groupIndex + 1}`,
+          keyword: { text: keyword.text.trim(), match_type: keyword.match_type },
+        },
+      });
+    });
+    group.ads.forEach((ad) => {
+      operations.push({
+        order: order++,
+        service: "AdGroupAdService",
+        operation: "create",
+        resource: {
+          ad_group: `customers/${customer}/adGroups/-${groupIndex + 1}`,
+          status: "PAUSED",
+          ad: {
+            final_urls: ad.final_urls,
+            responsive_search_ad: { headlines: ad.headlines, descriptions: ad.descriptions },
+          },
+        },
+      });
+    });
+  });
+  return operations;
+}
+
+function loadAndValidate(file) {
+  const manifest = readJson(file);
+  const validation = validateManifest(manifest);
+  return { manifest, validation };
+}
+
+function printValidation(result, asJson) {
+  if (asJson) {
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    return;
+  }
+  if (result.validation.errors.length) {
+    process.stderr.write(`Validation FAILED (${result.validation.errors.length} error(s))\n`);
+    for (const error of result.validation.errors) process.stderr.write(`- ${error}\n`);
+  } else {
+    process.stdout.write(`Validation PASSED for ${result.manifest.campaign.name}\n`);
+    for (const warning of result.validation.warnings) process.stdout.write(`warning: ${warning}\n`);
+  }
+}
+
+function commandValidate(file, asJson) {
+  const result = loadAndValidate(file);
+  printValidation(result, asJson);
+  return result.validation.errors.length ? 1 : 0;
+}
+
+function commandPlan(file, asJson) {
+  const result = loadAndValidate(file);
+  if (result.validation.errors.length) {
+    printValidation(result, asJson);
+    return 1;
+  }
+  const operations = resourcePlan(result.manifest);
+  const output = {
+    schema_version: 1,
+    api_version: API_VERSION,
+    dry_run: true,
+    validate_only: true,
+    mutations_executed: 0,
+    network_requests: 0,
+    customer_id: result.manifest.customer.customer_id,
+    login_customer_id: result.manifest.customer.login_customer_id || null,
+    mcc_isolation: result.manifest.customer.login_customer_id ? "manager-and-client-ids-distinct" : "direct-client-access-declared",
+    safety: "offline plan only; there is no apply implementation in this command",
+    operation_count: operations.length,
+    operations,
+    warnings: result.validation.warnings,
+  };
+  process.stdout.write(JSON.stringify(output, null, 2) + "\n");
+  return 0;
+}
+
+function commandDiagnose(file, asJson) {
+  const result = loadAndValidate(file);
+  const customer = result.manifest?.customer?.customer_id || null;
+  const groups = Array.isArray(result.manifest?.ad_groups) ? result.manifest.ad_groups : [];
+  const countItems = (key) => groups.reduce((sum, group) => sum + (Array.isArray(group?.[key]) ? group[key].length : 0), 0);
+  const output = {
+    schema_version: 1,
+    api_version: API_VERSION,
+    mode: "offline_fixture",
+    read_only: true,
+    network_requests: 0,
+    mutations_executed: 0,
+    valid: result.validation.errors.length === 0,
+    errors: result.validation.errors,
+    warnings: result.validation.warnings,
+    inventory: {
+      campaigns: 1,
+      ad_groups: groups.length,
+      keywords: countItems("keywords"),
+      ads: countItems("ads"),
+    },
+    read_only_queries: [
+      {
+        name: "campaigns-and-budgets",
+        gaql: "SELECT campaign.id, campaign.name, campaign.status, campaign_budget.amount_micros, campaign_budget.total_amount_micros FROM campaign",
+      },
+      {
+        name: "conversion-actions",
+        gaql: "SELECT conversion_action.id, conversion_action.name, conversion_action.category, conversion_action.primary_for_goal FROM conversion_action",
+      },
+      {
+        name: "recent-change-events",
+        gaql: `SELECT change_event.change_date_time, change_event.change_resource_type, change_event.resource_change_operation FROM change_event WHERE change_event.change_date_time DURING LAST_30_DAYS`,
+      },
+    ],
+    account_access_boundary: {
+      customer_id: customer,
+      login_customer_id: result.manifest?.customer?.login_customer_id || null,
+      note: "queries target the client customer_id; login_customer_id is only the manager access header",
+    },
+  };
+  if (asJson) process.stdout.write(JSON.stringify(output, null, 2) + "\n");
+  else {
+    process.stdout.write(`Offline diagnostics: ${output.valid ? "manifest valid" : "manifest invalid"}; ${output.read_only_queries.length} read-only GAQL diagnostic queries prepared, none executed.\n`);
+    for (const query of output.read_only_queries) process.stdout.write(`- ${query.name}: ${query.gaql}\n`);
+  }
+  return result.validation.errors.length ? 1 : 0;
+}
+
+function commandDoctor(asJson) {
+  const output = {
+    schema_version: 1,
+    api_version: API_VERSION,
+    offline: true,
+    network_requests: 0,
+    mutations_executed: 0,
+    credentials_read: false,
+    provider_client_required: false,
+    status: "offline validator/planner available; live Google Ads API and official MCP bridge are not installed by this command",
+  };
+  process.stdout.write(asJson ? JSON.stringify(output, null, 2) + "\n" : `${output.status}\n`);
+  return 0;
+}
+
+function main(argv) {
+  const [command, ...rest] = argv;
+  if (!command || command === "--help" || command === "-h") usage(0);
+  if (!["validate", "plan", "diagnose", "doctor"].includes(command)) usage(2);
+  if (rest.includes("--apply")) throw new Error("--apply is not implemented; offline plans never mutate Google Ads");
+  const asJson = rest.includes("--json");
+  const positional = rest.filter((arg) => arg !== "--json");
+  if (command === "doctor") {
+    if (positional.length) usage(2);
+    return commandDoctor(asJson);
+  }
+  if (positional.length !== 1) usage(2);
+  const file = positional[0];
+  if (command === "validate") return commandValidate(file, asJson);
+  if (command === "plan") return commandPlan(file, asJson);
+  return commandDiagnose(file, asJson);
+}
+
+try {
+  process.exit(main(process.argv.slice(2)));
+} catch (error) {
+  process.stderr.write(`dotads-google: ${error.message}\n`);
+  process.exit(2);
+}

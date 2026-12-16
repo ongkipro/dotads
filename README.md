@@ -12,13 +12,13 @@ then `codemap --check`. The optional tool lives in dotfiles, not npm.
 ## Companion Integration (`~/dotfiles`)
 
 `dotads` exposes a standard [`dot-module.json`](dot-module.json) contract consumed automatically by `dotfiles` (`bin/dot-eco`, `bin/dotsync`, `skills/agents-bin/skill-update`):
-- **Commands linked to `~/.local/bin`:** `dotads`, `dotads-meta`, `dotads-meta-mcp`, `dotads-reconcile`, `dotads-doctor`.
+- **Commands linked to `~/.local/bin`:** `dotads`, `dotads-meta`, `dotads-meta-mcp`, `dotads-google`, `dotads-reconcile`, `dotads-doctor`.
 - **Skills exposed across all 6 AI runtimes via Unified Skill Farm:** `skills/dotads`, `skills/meta-ads-cli`, `skills/meta-ads-scout`.
 - **Offline post-pull hook:** `bin/dotads-reconcile` prepares `~/Documents/dotads-meta-report` (`0700`), reconciles BM workspaces offline (`dotads-meta setup --workspace-only`), and lints `knowledge/` without network calls or package installs.
 
 ## Architecture
 
-- `bin/` — Executable CLIs (`dotads`, `dotads-meta`, `dotads-meta-mcp`, `dotads-reconcile`, `dotads-doctor`) and private runtime adapters (`_dotads-workspace.mjs`, `_dotads-meta-provider.py`).
+- `bin/` — Executable CLIs (`dotads`, `dotads-meta`, `dotads-meta-mcp`, `dotads-google`, `dotads-reconcile`, `dotads-doctor`) and private runtime adapters (`_dotads-workspace.mjs`, `_dotads-meta-provider.py`).
 - `packages/registry/` — Platform algorithm & measurement changelog registry with automatic era-shift freshness evaluation (`CURRENT`, `WATCH_ERA_SHIFT`, `STALE_RETEST_REQUIRED`).
 - `packages/learning/` — 3-Tier Anti-Bias Collective Learning engine (`E0–E4` evidence tiers, mandatory context stratification, survivorship-bias detection, client-side PII/secret leak guard).
 - `knowledge/` — Primary-sourced dated changelogs (`algorithms/{meta,google,tiktok}/`) and de-identified empirical experiment cards (`experiments/`).
@@ -31,6 +31,41 @@ npm run lint
 npm test
 npm run doctor
 ```
+
+## Offline Google Ads planner
+
+`bin/dotads-google` is deliberately offline. It validates one synthetic
+campaign manifest, emits a validate-only operation order, and prepares
+read-only diagnostic GAQL text. It reads no credential, performs no network
+request, and has no `--apply` implementation.
+
+Manifest requirements:
+
+- `customer.customer_id` is the 10-digit target client ID without hyphens.
+- Optional `customer.login_customer_id` is the distinct 10-digit manager
+  (MCC) ID; it is never the mutation target. Access through a manager must
+  not be confused with direct-client access.
+- `campaign.budget` sets exactly one of integer `amount_micros` or
+  `total_amount_micros`; decimal or major-unit fields are rejected. One
+  million micros is one unit in the account currency.
+- `measurement.consent_mode_v2` explicitly declares `ad_user_data` and
+  `ad_personalization` as `GRANTED` or `DENIED`; unknown/missing consent is
+  not acceptable for conversion planning. Exactly one conversion action is
+  primary.
+- Creation plans force `PAUSED` campaign and ad states even when diagnostic
+  input describes another live state. HTTPS final URLs are required and URL
+  credentials are rejected.
+
+```bash
+bin/dotads-google validate campaign.json
+bin/dotads-google plan campaign.json --json
+bin/dotads-google diagnose campaign.json --json
+bin/dotads-google doctor --json
+```
+
+`diagnose` is fixture inspection plus read-only query preparation, not proof
+that the account or Google Ads MCP bridge is reachable. Live API access and
+the official MCP bridge remain separate authorized work.
 
 ## Offline analyst
 
