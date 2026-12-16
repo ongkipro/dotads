@@ -2,7 +2,7 @@
 """Offline contract tests: actual installed SDK, substituted HTTP, no credentials.
 
 Run with the Python beside `meta`, e.g.:
-~/.local/share/pipx/venvs/meta-ads/bin/python bin/_dotads-meta-provider-test.py
+~/.local/share/pipx/venvs/meta-ads/bin/python tests/_dotads-meta-provider-test.py
 """
 
 import copy

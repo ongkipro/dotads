@@ -44,6 +44,7 @@ jobs:
 
       - name: Run Meta CLI and MCP offline regression suites
         run: |
+          python3 tests/analyst-test.py
           bash tests/dotads-meta-test
           bash tests/dotads-meta-mcp-test
 

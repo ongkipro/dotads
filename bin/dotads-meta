@@ -436,6 +436,9 @@ Subcommands:
       Maintain per-brand Meta Ads intelligence & unit-economics memory in memory/ads-memory.json
       and memory/MEMORY.md (learn from 1st-party data, competitor references, outsource, and audits).
 
+  analyst <mer|ab-test|breakdown|cohort> <file.json|file.csv> [--by dimension]
+      Offline aggregate analysis only. JSON output. See README for input schemas.
+
   analyze [<insights.json>] [--pull] [--date-preset <preset>] [--purchase-basis placed|delivered] [--delivery-rate <0..1>] [--brand <brand.json>] [--timeout <sec>] [--record-memory] [--json]
       Report observational conversion/creative diagnostics with explicit order and cost bases,
       estimated contribution after ads (not net profit), and unknown/invalid-data qualification,
@@ -4756,6 +4759,14 @@ function main() {
   let rest = argv.slice(1);
 
   try {
+    if (sub === "analyst") {
+      const script = fileURLToPath(new URL("./_dotads-analyst.py", import.meta.url));
+      const result = spawnSync("python3", ["-I", script, ...rest],
+        { stdio: "inherit", env: { PATH: process.env.PATH } });
+      if (result.error) throw result.error;
+      process.exitCode = result.status ?? 1;
+      return;
+    }
     const configured = configureBM(sub, rest);
     if (configured?.rest) rest = configured.rest;
     switch (sub) {

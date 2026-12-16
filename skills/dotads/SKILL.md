@@ -10,8 +10,14 @@ Standalone companion repository (`ongkipro/dotads`) synced alongside `~/dotfiles
 
 ## Routing
 
+For source changes open the development checkout's `CODEMAP.md` first.
+Compare its revision with the installed command before reproducing a bug.
+`changelog check` and `learn lint` are offline; `changelog watch` is not.
+Do not infer campaign execution support from registry coverage.
+
 | Task | Owner |
 |---|---|
+| Offline MER, two-arm conversion test, grouped ROAS or D90 payback | `dotads-meta analyst` with normalized aggregate inputs; see README. Not `analyze --pull`. |
 | Meta Ads campaign ops, manifests, CPAS, insights, BM workspaces | `meta-ads-cli` (`dotads-meta`, `dotads-meta-mcp`) |
 | Meta Ad Library competitor research | `meta-ads-scout` |
 | Platform algorithm & measurement shifts (Meta, Google, TikTok) | `dotads changelog list [--platform P]`; `dotads changelog watch` reports API versions newer than the registry |
