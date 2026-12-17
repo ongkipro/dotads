@@ -32,7 +32,7 @@ Multi-platform performance advertising CLI, algorithm ledger, and collective ant
 Platform CLIs:
   dotads-meta         Meta Ads CLI (validate, deploy, sync, history, learn, baseline, doctor)
   dotads-meta-mcp     Meta hosted Ads MCP bridge (read-only + guarded duplicate)
-  dotads-google       (Planned Phase 2) Google Ads API v26.x + official MCP bridge
+  dotads-google       Offline Google Ads v26.2 manifest validator, dry-run planner and diagnostics
   dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
 
 Umbrella subcommands:

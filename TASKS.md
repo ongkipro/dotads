@@ -4,11 +4,14 @@ Updated: 2026-12-17
 
 ## Open
 
-### T-003: Implement `dotads-google` (Google Ads API v26.2 + official Google Ads MCP bridge)
-- **Risk:** R2.
-- **Acceptance:** Offline manifest validator (MCC isolation, micro-unit budgets, Consent Mode v2 prerequisite), dry-run planner, read-only diagnostics, and offline regression suite.
+- None.
 
 ## Done
+
+### T-003: Implement offline `dotads-google` validation and planning
+- **Local result 2026-12-17:** `npm test`, `npm run lint`, `codemap --check` and `actionlint` passed with synthetic manifests after independent review; no credentials, network requests, account data, API mutations, or `--apply` implementation. Live Google Ads API access and the official MCP bridge are explicitly outside this result.
+- **Risk:** R2.
+- **Acceptance:** Offline manifest validator (MCC isolation, micro-unit budgets, Consent Mode v2 prerequisite), dry-run planner, read-only diagnostics, and offline regression suite.
 
 ### T-004: Add `dotads-meta analyst` offline analysis suite (mer, ab-test, breakdown, cohort)
 - **Local result 2026-12-17:** offline `npm test`, `npm run lint` and `actionlint` passed in the navigation worktree. No campaign or production data used. See [input contract](README.md#offline-analyst).

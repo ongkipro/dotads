@@ -24,12 +24,12 @@ tests/*
 | Coverage pattern | Members |
 |---|---|
 | `*` | 13 |
-| `bin/*` | 8 |
+| `bin/*` | 9 |
 | `packages/*/*` | 3 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
 | `knowledge/experiments/*` | 1 |
-| `tests/*` | 7 |
+| `tests/*` | 8 |
 | `.github/workflows/*` | 2 |
 
 <!-- codemap:inventory:end -->
@@ -37,8 +37,9 @@ tests/*
 ## Quick find
 
 - [Offline analyst MER, ab-test, breakdown and cohort](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
+- [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
-- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data, not campaign executors.
+- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
 - [BM workspace isolation](bin/_dotads-workspace.mjs): local account workspace selection and persistence.
@@ -77,6 +78,7 @@ tests/*
 ## Offline verification and automation
 
 - [tests/analyst-test.py](tests/analyst-test.py): synthetic aggregate math, invalid inputs and stratum separation.
+- [tests/google-test.py](tests/google-test.py): synthetic Google manifest contracts, operation ordering and mutation rejection.
 
 - [tests/](tests/): synthetic fixtures; never use customer accounts.
 - [tests/dotads-learning-registry-test.mjs](tests/dotads-learning-registry-test.mjs): registry and experiment semantics.
