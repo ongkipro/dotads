@@ -47,7 +47,7 @@ tests/*
 - [CPAS collaborative ads](skills/meta-ads-cli/references/cpas-collaborative-ads.md): catalog and audience constraints, not website tracking.
 - [Algorithm era freshness](packages/registry/index.mjs): source validation and historical comparison rules.
 - [Experiment learning and survivorship bias](packages/learning/index.mjs): de-identification, strata and outcome checks.
-- [Changelog watch](packages/registry/watch.mjs): online version and Meta out-of-cycle discovery; test parsers offline, do not run the watcher to validate a map.
+- [Changelog watch](packages/registry/watch.mjs): online version, Meta out-of-cycle and ads Engineering at Meta discovery ([reviewed exclusions](knowledge/watch-reviewed.json)); test parsers offline, do not run the watcher to validate a map.
 
 ## Contracts
 

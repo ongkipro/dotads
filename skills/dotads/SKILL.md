@@ -21,7 +21,7 @@ Do not infer campaign execution support from registry coverage.
 | Offline Google manifest, validate-only creation order or diagnostic GAQL preparation | `dotads-google validate|plan|diagnose`; synthetic input only. Never live API/MCP proof. |
 | Meta Ads campaign ops, manifests, CPAS, insights, BM workspaces | `meta-ads-cli` (`dotads-meta`, `dotads-meta-mcp`) |
 | Meta Ad Library competitor research | `meta-ads-scout` |
-| Platform algorithm & measurement shifts (Meta, Google, TikTok) | `dotads changelog list [--platform P]`; `dotads changelog watch` reports API versions and Meta out-of-cycle dates newer than the registry |
+| Platform algorithm & measurement shifts (Meta, Google, TikTok) | `dotads changelog list [--platform P]`; `dotads changelog watch` reports API versions, Meta out-of-cycle dates and ads Engineering at Meta posts newer than the registry |
 | Stratified empirical experiment lookup / anti-bias contribution | `dotads learn query` · `dotads learn contribute <file> --dry-run` |
 | Web/storefront Pixel, CAPI, GTM, Consent Mode v2, Events API code | `meta-ads-signal-engine`, `google-ads-signal-engine`, `tiktok-ads-signal-engine` (in `dotfiles`) |
 
