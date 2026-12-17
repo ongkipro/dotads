@@ -18,7 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadChangelogs, evaluateEraFreshness } from "../packages/registry/index.mjs";
-import { runWatch, writeIssueFiles } from "../packages/registry/watch.mjs";
+import { loadReviewed, runWatch, writeIssueFiles } from "../packages/registry/watch.mjs";
 import { loadExperiments, queryExperiments, validateExperimentRecord } from "../packages/learning/index.mjs";
 
 const ROOT = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..");
@@ -47,7 +47,9 @@ Umbrella subcommands:
   changelog watch [--json] [--issues-dir DIR]
       Read the official Meta, Google Ads, and TikTok changelog pages and report API versions
       newer than the registry records, plus Meta out-of-cycle (all-version) change dates newer
-      than the registry cites, each with a draft entry. Exit 1 when a source cannot be read.
+      than the registry cites, and Engineering at Meta posts about ads newer than the registry
+      cites (minus knowledge/watch-reviewed.json), each with a draft entry. Exit 1 when a source
+      cannot be read.
   learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
       Query de-identified empirical experiments stratified by context and algorithm era.
   learn lint
@@ -126,7 +128,14 @@ async function cmdChangelog(argv) {
       for (const e of errors) console.error(`ERROR: ${e}`);
       process.exit(1);
     }
-    const results = await runWatch({ entries, today: new Date().toISOString().slice(0, 10) });
+    let reviewed;
+    try {
+      reviewed = loadReviewed(KNOWLEDGE);
+    } catch (err) {
+      console.error(`ERROR: ${err.message}`);
+      process.exit(1);
+    }
+    const results = await runWatch({ entries, today: new Date().toISOString().slice(0, 10), reviewed });
     if (opts["--issues-dir"]) writeIssueFiles(results, opts["--issues-dir"]);
     if (opts["--json"]) {
       console.log(JSON.stringify(results, null, 2));
@@ -134,8 +143,9 @@ async function cmdChangelog(argv) {
       for (const r of results) {
         const state = r.error ? `ERROR: ${r.error}`
           : r.found.length ? `NEW ${r.found.map((f) => `${f.version} -> ${f.draft.file}`).join(", ")}`
-          : r.source === "out_of_cycle" ? "no new out-of-cycle change" : "no new version";
-        const label = r.source === "out_of_cycle" ? "meta-occ" : r.platform;
+          : r.source === "out_of_cycle" ? "no new out-of-cycle change"
+          : r.source === "engineering" ? "no new ads engineering post" : "no new version";
+        const label = r.source === "out_of_cycle" ? "meta-occ" : r.source === "engineering" ? "meta-eng" : r.platform;
         console.log(`${label.padEnd(8)} recorded ${String(r.known).padEnd(10)} ${state}`);
         for (const w of r.warnings || []) console.log(`${"".padEnd(8)} WARNING: ${w}`);
       }

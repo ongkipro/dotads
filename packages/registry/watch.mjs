@@ -20,6 +20,10 @@ export const SOURCES = {
  * The cross-year index lags these pages, so read the year pages themselves. */
 export const metaOutOfCyclePage = (year) =>
   `https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-${year}.md`;
+/** Meta ranking and delivery changes are announced on Engineering at Meta, not the API changelog. */
+export const META_ENGINEERING_FEED = "https://engineering.fb.com/feed/";
+// Broad on purpose: a false positive costs one reviewed-list line, a miss loses a delivery change.
+const ADS_TITLE_RE = /\b(ads?|advertis\w*|ranking|recommend\w*|advantage\+?|andromeda|lattice|gem|genrecs)(?![\w+])/i;
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 const SOURCE_TITLES = {
@@ -94,6 +98,29 @@ export function knownMetaOutOfCycle(entries) {
   let known = null;
   for (const e of entries) {
     if (e.platform !== "meta" || !(e.sources || []).some((s) => /\/out-of-cycle-changes\//.test(s.url))) continue;
+    if (!known || e.effective_date > known) known = e.effective_date;
+  }
+  return known;
+}
+
+/** Engineering at Meta RSS: items whose title concerns ads, with the date taken from the URL path. */
+export function parseMetaEngineeringFeed(xml) {
+  const posts = [];
+  for (const m of xml.matchAll(/<item>([\s\S]*?)<\/item>/g)) {
+    const link = /<link>\s*(https:\/\/engineering\.fb\.com\/(\d{4})\/(\d{2})\/(\d{2})\/[^<\s]+)\s*<\/link>/.exec(m[1]);
+    if (!link) continue;
+    const title = (/<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?<\/title>/.exec(m[1])?.[1] || "").trim()
+      .replace(/&#8217;|&#039;/g, "'").replace(/&amp;/g, "&").replace(/&#8211;|&#8212;/g, "-");
+    posts.push({ url: link[1], date: `${link[2]}-${link[3]}-${link[4]}`, title, ads: ADS_TITLE_RE.test(title) });
+  }
+  return posts;
+}
+
+/** Latest Engineering at Meta post date the registry already cites. */
+export function knownMetaEngineering(entries) {
+  let known = null;
+  for (const e of entries) {
+    if (e.platform !== "meta" || !(e.sources || []).some((s) => /^https:\/\/engineering\.fb\.com\//.test(s.url))) continue;
     if (!known || e.effective_date > known) known = e.effective_date;
   }
   return known;
@@ -229,8 +256,51 @@ async function checkMetaOutOfCycle(known, fetchText, today) {
   return { found, warnings };
 }
 
+export function buildEngineeringDraft(post, known, today) {
+  const slug = post.url.replace(/\/$/, "").split("/").pop().slice(0, 60).replace(/-+$/, "");
+  const entry = {
+    id: `meta-${post.date}-${slug}`.slice(0, 96).replace(/-+$/, ""),
+    platform: "meta",
+    category: "algorithm",
+    effective_date: post.date,
+    rollout: "production",
+    api_versions_affected: [],
+    era_tag: `meta:eng-${post.date}`,
+    severity: "info",
+    summary: "",
+    sources: [{ type: "official_engineering_blog", title: post.title, date: post.date, url: post.url }],
+    last_verified: today,
+  };
+  const file = `knowledge/algorithms/meta/${post.date}-${slug}.json`;
+  const title = `changelog-watch: meta engineering ${post.date} ${slug}`;
+  const body = [
+    `New Engineering at Meta post about ads: **${post.title}** (${post.date}). The registry cites engineering posts through ${known}.`,
+    "",
+    `Official source: ${post.url}`,
+    "",
+    `Read the post. If it changes delivery, ranking, measurement or advertiser settings, add \`${file}\` (fill \`summary\`, choose \`severity\` and any \`invalidation_scope\`; \`dotads changelog check\` rejects the empty summary). If it does not, add the URL with a reason to \`knowledge/watch-reviewed.json\`.`,
+    "",
+    "```json",
+    JSON.stringify(entry, null, 2),
+    "```",
+  ].join("\n");
+  return { file, entry, title, body };
+}
+
+async function checkMetaEngineering(known, fetchText, today, skip) {
+  const posts = parseMetaEngineeringFeed(await fetchText(META_ENGINEERING_FEED));
+  if (!posts.length) throw new Error("Engineering at Meta feed has no readable posts; the feed layout may have changed");
+  // Same-day posts count: skip by URL (cited or reviewed), not by date alone.
+  return posts
+    .filter((p) => p.ads && p.date >= known && !skip.has(p.url))
+    .map((p) => {
+      const draft = buildEngineeringDraft(p, known, today);
+      return { version: `eng-${draft.entry.id.slice(5)}`, date: p.date, url: p.url, draft };
+    });
+}
+
 /** Check every source; one failing source never hides findings from the others. */
-export async function runWatch({ entries, fetchText = fetchOfficialPage, today }) {
+export async function runWatch({ entries, fetchText = fetchOfficialPage, today, reviewed = [] }) {
   const known = knownVersions(entries);
   const results = [];
   for (const platform of Object.keys(CHECKS)) {
@@ -251,10 +321,29 @@ export async function runWatch({ entries, fetchText = fetchOfficialPage, today }
   } catch (err) {
     results.push({ platform: "meta", source: "out_of_cycle", known: occ, found: [], error: String(err?.message || err) });
   }
+  const eng = knownMetaEngineering(entries);
+  try {
+    if (!eng) throw new Error("the registry cites no Engineering at Meta post to compare against");
+    results.push({ platform: "meta", source: "engineering", known: eng, found: await checkMetaEngineering(eng, fetchText, today, new Set([...reviewed, ...entries.flatMap((e) => (e.sources || []).map((s) => s.url))])) });
+  } catch (err) {
+    results.push({ platform: "meta", source: "engineering", known: eng, found: [], error: String(err?.message || err) });
+  }
   return results;
 }
 
 /** One file per finding: issue title on line 1, a blank line, then the body. */
+/** URLs a human already reviewed as not advertiser-facing (knowledge/watch-reviewed.json). */
+export function loadReviewed(knowledgeRoot) {
+  const file = path.join(knowledgeRoot, "watch-reviewed.json");
+  if (!fs.existsSync(file)) return [];
+  const data = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (data?.schema_version !== 1 || !Array.isArray(data.reviewed)
+    || data.reviewed.some((r) => !/^https:\/\//.test(r?.url || "") || typeof r.reason !== "string" || r.reason.trim().length < 10)) {
+    throw new Error(`${file}: reviewed entries need an https url and a reason`);
+  }
+  return data.reviewed.map((r) => r.url);
+}
+
 export function writeIssueFiles(results, dir) {
   fs.mkdirSync(dir, { recursive: true });
   const written = [];

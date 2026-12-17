@@ -8,6 +8,9 @@ Updated: 2026-12-17
 
 ## Done
 
+### T-006: Watch Engineering at Meta for ads ranking changes
+- **Done 2026-12-17.** Meta announces Andromeda/GEM/Long Memory-type delivery changes on Engineering at Meta, not in the API changelog. `changelog watch` reads its RSS feed, flags ads-titled posts newer than the registry cites, and drafts an entry or a `knowledge/watch-reviewed.json` exclusion. The 2026-12-07 ads inference fleet post is reviewed as infrastructure only. Offline tests cover parsing, suppression, drafts and feed loss.
+
 ### T-005: Registry refresh and Meta out-of-cycle watch
 - **Done 2026-12-17.** Official pages only: Google v26.3; corrected Meta v26/v27 attribution and added the 90-day all-version window; three Meta out-of-cycle entries; official Engineering at Meta source for Long Memory Search. `changelog watch` now reads the yearly `occ-YYYY` pages (canary on the newest cited date; a missing future-year page is tolerated) and drafts issues. Offline tests cover parsing, drafts, canary loss and HTTP failures.
 

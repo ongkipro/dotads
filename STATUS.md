@@ -11,7 +11,7 @@ State: READY
 - [Source map](CODEMAP.md) covers commands, skills, data and offline tests. Use `npm run lint` for current registry and experiment counts.
 - Collective Anti-Bias Learning Engine (`packages/learning/`) live with `dotads learn query|lint|contribute`.
 - Published at `ongkipro/dotads` (public). Check CI for the exact revision. Dotfiles manages the installed clone at `~/.local/share/dot/repos/dotads`; edit a development worktree and compare revisions before relying on installed commands.
-- Weekly `changelog-watch.yml` (Monday 02:17 UTC) runs `dotads changelog watch` against the official Google Ads, Meta, and TikTok changelog pages and opens one issue per new API version or Meta out-of-cycle date. First manual run 2026-12-02 (run 46886261554): no new version. The issue-creating step has not run live yet; it first runs on the next real release.
+- Weekly `changelog-watch.yml` (Monday 02:17 UTC) runs `dotads changelog watch` against the official Google Ads, Meta, and TikTok changelog pages and opens one issue per new API version, Meta out-of-cycle date or ads Engineering at Meta post. First manual run 2026-12-02 (run 46886261554): no new version. The issue-creating step has not run live yet; it first runs on the next real release.
 
 ## Next
 - T-003 offline `dotads-google` validator/planner is on `main`. Live Google Ads API access and the official MCP bridge remain separate authorized work.

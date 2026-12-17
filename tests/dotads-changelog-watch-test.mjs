@@ -15,7 +15,11 @@ import {
   SOURCES,
   buildDraft,
   isTikTokWhatsNewPage,
+  META_ENGINEERING_FEED,
+  knownMetaEngineering,
   knownMetaOutOfCycle,
+  loadReviewed,
+  parseMetaEngineeringFeed,
   knownVersions,
   metaOutOfCyclePage,
   parseMetaOutOfCycleDates,
@@ -36,6 +40,10 @@ const metaPage = (v) => `<script>{\\"props\\":{\\"latestApiVersion\\":\\"${v}\\"
 const tiktokPage = (seoTitle) =>
   `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify({ props: { pageProps: { seoTitle } } })}</script>`;
 const WHATS_NEW = "What's New | TikTok API for Business Documentation";
+// Shape of engineering.fb.com/feed/ on 2026-12-17 (WordPress RSS).
+const feedItem = (url, title) => `<item>\n\t\t<title>${title}</title>\n\t\t<link>${url}</link>\n\t\t<pubDate>Mon, 07 Dec 2026 17:00:57 +0000</pubDate>\n\t</item>`;
+const feed = (...items) => `<?xml version="1.0"?><rss><channel><title>Engineering at Meta</title>${items.map((i) => feedItem(...i)).join("")}</channel></rss>`;
+const ENG = "https://engineering.fb.com/2026/";
 // Shape of occ-2026.md on 2026-12-17: one "### Month D, YYYY" heading per change date.
 const occPage = (...dates) => `<pre># 2026 Out-Of-Cycle Changes\n\n${dates.map((d) => `### ${d}\n\n### Some change\n\n*Applies to all versions.*\n`).join("\n")}</pre>`;
 
@@ -51,6 +59,10 @@ function fakeFetch(pages) {
 const CURRENT = {
   [SOURCES.google]: googlePage("v26-3-2026-12-09", "v26-2-2026-11-11", "v26-1-2026-10-28", "v26-2026-10-14", "v25-2-2026-09-23"),
   [metaOutOfCyclePage(2026)]: occPage("November 5, 2026", "October 22, 2026", "October 19, 2026", "July 20, 2026"),
+  [META_ENGINEERING_FEED]: feed(
+    [ENG + "12/14/data-infrastructure/from-batch-to-streaming/", "From Batch to Streaming"],
+    [ENG + "12/04/ml-applications/meta-long-memory-search/", "Meta Long Memory Search Modeling: Ads Recommendation"],
+  ),
   [SOURCES.meta]: metaPage("v27.0"),
   [SOURCES.tiktok + "v1.3"]: tiktokPage(WHATS_NEW),
   [SOURCES.tiktok + "v1.4"]: tiktokPage(""),
@@ -74,6 +86,7 @@ test("parsers read the live page shapes and ignore look-alike tokens", () => {
 test("the registry seed records the versions the live pages currently show", () => {
   assert.deepEqual(knownVersions(entries), { google: "v26.3", meta: "v27.0", tiktok: "v1.3" });
   assert.equal(knownMetaOutOfCycle(entries), "2026-11-05");
+  assert.equal(knownMetaEngineering(entries), "2026-12-04");
 });
 
 test("no new version when the official pages match the registry", async () => {
@@ -83,6 +96,7 @@ test("no new version when the official pages match the registry", async () => {
     ["meta", null, 0, null],
     ["tiktok", null, 0, null],
     ["meta", "out_of_cycle", 0, null],
+    ["meta", "engineering", 0, null],
   ]);
 });
 
@@ -141,6 +155,10 @@ test("a changed page layout or a failed fetch is an error, never a silent pass",
   assert.match(down.find((r) => r.platform === "meta").error, /HTTP 503/);
   const empty = await runWatch({ entries: [], fetchText: fakeFetch(CURRENT), today: "2026-12-02" });
   assert.ok(empty.every((r) => /records no|cites no/.test(r.error)));
+  const feedDown = await runWatch({ entries, fetchText: fakeFetch({ ...CURRENT, [META_ENGINEERING_FEED]: new Error("HTTP 503") }), today: "2026-12-17" });
+  assert.match(feedDown.find((r) => r.source === "engineering").error, /HTTP 503/);
+  const noFeed = await runWatch({ entries, fetchText: fakeFetch({ ...CURRENT, [META_ENGINEERING_FEED]: "<html>moved</html>" }), today: "2026-12-17" });
+  assert.match(noFeed.find((r) => r.source === "engineering").error, /no readable posts/);
 });
 
 test("issue files carry the title on line 1 and the body after a blank line", async () => {
@@ -191,6 +209,50 @@ test("meta out-of-cycle dates after the registry produce drafts; a missing canar
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotads-occ-"));
   try {
     assert.deepEqual(writeIssueFiles(results, dir).map((f) => path.basename(f)).sort(), ["meta-occ-2026-12-15.md", "meta-occ-2027-01-12.md"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ads engineering posts after the registry produce drafts unless reviewed", async () => {
+  const fleet = ENG + "12/07/ml-applications/from-domain-expertise-to-ai-agents-scaling-ads-inference-fleet-optimization-at-meta/";
+  const ranking = ENG + "12/20/ml-applications/new-ads-ranking-model/";
+  const pages = {
+    ...CURRENT,
+    [META_ENGINEERING_FEED]: feed(
+      [ranking, "A New Ads Ranking Model &#8211; Faster Learning for Advertisers"],
+      [ENG + "12/04/ml-applications/same-day-delivery-update/", "Ads Delivery Update"],
+      [ENG + "12/16/security/a-framework-for-anonymizing-unstructured-data/", "A Framework for Anonymizing Unstructured Data"],
+      [fleet, "From Domain Expertise to AI Agents: Scaling Ads Inference Fleet Optimization at Meta"],
+      [ENG + "12/04/ml-applications/meta-long-memory-search/", "Meta Long Memory Search Modeling"],
+    ),
+  };
+  const posts = parseMetaEngineeringFeed(pages[META_ENGINEERING_FEED]);
+  assert.deepEqual(posts.map((p) => [p.date, p.ads]), [["2026-12-20", true], ["2026-12-04", true], ["2026-12-16", false], ["2026-12-07", true], ["2026-12-04", false]]);
+  for (const [title, ads] of [["Advantage+ automation at scale", true], ["Andromeda: GPU co-design", true], ["GEM teaches rankers", true], ["Gemstone renders", false], ["Adapting video codecs", false], ["Readiness of headsets", false]]) {
+    assert.equal(parseMetaEngineeringFeed(feed([ENG + "12/01/x/y/", title]))[0].ads, ads, title);
+  }
+  assert.equal(parseMetaEngineeringFeed(feed([ENG + "12/01/x/y/", "<![CDATA[Ads & Ranking]]>"]))[0].title, "Ads & Ranking");
+  assert.equal(posts[0].title, "A New Ads Ranking Model - Faster Learning for Advertisers");
+
+  const all = (await runWatch({ entries, fetchText: fakeFetch(pages), today: "2026-12-21" })).find((r) => r.source === "engineering");
+  // Same-day posts surface; the cited Long Memory post (also 12/04) does not.
+  assert.deepEqual(all.found.map((f) => f.url), [ranking, ENG + "12/04/ml-applications/same-day-delivery-update/", fleet]);
+  const reviewed = loadReviewed(path.join(ROOT, "knowledge"));
+  assert.ok(reviewed.includes(fleet), "the reviewed fleet post must stay suppressed");
+  const eng = (await runWatch({ entries, fetchText: fakeFetch(pages), today: "2026-12-21", reviewed })).find((r) => r.source === "engineering");
+  assert.deepEqual(eng.found.map((f) => f.url), [ranking, ENG + "12/04/ml-applications/same-day-delivery-update/"]);
+  const draft = eng.found[0].draft;
+  assert.equal(draft.file, "knowledge/algorithms/meta/2026-12-20-new-ads-ranking-model.json");
+  assert.equal(draft.entry.id, "meta-2026-12-20-new-ads-ranking-model");
+  assert.ok(validateChangelogEntry(draft.entry, draft.file).some((e) => e.includes("summary")));
+  assert.deepEqual(validateChangelogEntry({ ...draft.entry, summary: "New ads ranking model announced." }, draft.file), []);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotads-eng-"));
+  try {
+    fs.writeFileSync(path.join(dir, "watch-reviewed.json"), JSON.stringify({ schema_version: 1, reviewed: [{ url: "http://x", reason: "short" }] }));
+    assert.throws(() => loadReviewed(dir), /https url and a reason/);
+    assert.deepEqual(loadReviewed(path.join(dir, "absent")), []);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

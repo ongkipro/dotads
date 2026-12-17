@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "purpose": "Official posts the changelog watcher flagged that a human reviewed and judged to have no advertiser-facing delivery, measurement or API effect. Listing a URL here stops it being reported again; record the reason.",
+  "reviewed": [
+    {
+      "url": "https://engineering.fb.com/2026/12/07/ml-applications/from-domain-expertise-to-ai-agents-scaling-ads-inference-fleet-optimization-at-meta/",
+      "reviewed": "2026-12-17",
+      "reason": "Ads inference fleet capacity tooling; no delivery, ranking or advertiser setting change described."
+    }
+  ]
+}
