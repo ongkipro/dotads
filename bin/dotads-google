@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const API_VERSION = "v26.2";
+const API_VERSION = "v26.3";
 const CHANNELS = new Set(["SEARCH", "DISPLAY", "SHOPPING", "PERFORMANCE_MAX", "VIDEO"]);
 const STATUSES = new Set(["PAUSED", "ENABLED", "REMOVED"]);
 const CONSENT_STATUSES = new Set(["GRANTED", "DENIED"]);

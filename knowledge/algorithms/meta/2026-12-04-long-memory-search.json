@@ -13,11 +13,17 @@
   "summary": "Long Memory Search Modeling (Engineering at Meta, 2026-12-04; in major ranking models since 2025): ranking retrieves a small, diverse set of relevant older engagement signals (weekly summaries) per ad request instead of only recent activity; Meta reports +1% CTR and +1.2% CVR on Facebook Feed/Reels. No setting. Implication: longer-history conversion signals and creative variety (distinct reasons to buy) matter more; no era break for comparisons.",
   "sources": [
     {
+      "type": "official_engineering_blog",
+      "title": "Meta Long Memory Search Modeling: How Meta Is Scaling Extended History Context for Ads Recommendation Modeling",
+      "date": "2026-12-04",
+      "url": "https://engineering.fb.com/2026/12/04/ml-applications/meta-long-memory-search/"
+    },
+    {
       "type": "secondary_press",
       "title": "Meta says long-memory ad ranking lifted Facebook click-throughs 1% (citing Engineering at Meta, Long Memory Search Modeling)",
       "date": "2026-12-05",
       "url": "https://thethreshold.report/story/2026-12-05-meta-says-long-memory-ad-ranking-lifted-facebook-click"
     }
   ],
-  "last_verified": "2026-12-13"
+  "last_verified": "2026-12-17"
 }

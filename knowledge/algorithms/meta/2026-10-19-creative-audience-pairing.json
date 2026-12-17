@@ -1,0 +1,23 @@
+{
+  "id": "meta-2026-10-19-creative-audience-pairing",
+  "platform": "meta",
+  "rollout": "immediate",
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
+  "severity": "info",
+  "last_verified": "2026-12-17",
+  "category": "targeting",
+  "effective_date": "2026-10-19",
+  "era_tag": "meta:2026q4-creative-audience-pairing",
+  "summary": "Out-of-cycle, all versions: ad sets may opt in with targeting_automation.creative_audience_pairing=1 and set an age/gender persona on the ad or per media asset (asset persona wins). Opt-in only; omitted means off. Record whether pairing was on before comparing creative or audience tests.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "2026 Out-Of-Cycle Changes: Creative audience pairing",
+      "date": "2026-10-19",
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-2026#october-19-2026"
+    }
+  ]
+}

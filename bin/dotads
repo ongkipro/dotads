@@ -32,7 +32,7 @@ Multi-platform performance advertising CLI, algorithm ledger, and collective ant
 Platform CLIs:
   dotads-meta         Meta Ads CLI (validate, deploy, sync, history, learn, baseline, doctor)
   dotads-meta-mcp     Meta hosted Ads MCP bridge (read-only + guarded duplicate)
-  dotads-google       Offline Google Ads v26.2 manifest validator, dry-run planner and diagnostics
+  dotads-google       Offline Google Ads v26.3 manifest validator, dry-run planner and diagnostics
   dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
 
 Umbrella subcommands:
@@ -46,7 +46,8 @@ Umbrella subcommands:
       Validate all knowledge/algorithms/**/*.json files against the registry schema.
   changelog watch [--json] [--issues-dir DIR]
       Read the official Meta, Google Ads, and TikTok changelog pages and report API versions
-      newer than the registry records, each with a draft entry. Exit 1 when a source cannot be read.
+      newer than the registry records, plus Meta out-of-cycle (all-version) change dates newer
+      than the registry cites, each with a draft entry. Exit 1 when a source cannot be read.
   learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
       Query de-identified empirical experiments stratified by context and algorithm era.
   learn lint
@@ -133,8 +134,10 @@ async function cmdChangelog(argv) {
       for (const r of results) {
         const state = r.error ? `ERROR: ${r.error}`
           : r.found.length ? `NEW ${r.found.map((f) => `${f.version} -> ${f.draft.file}`).join(", ")}`
-          : "no new version";
-        console.log(`${r.platform.padEnd(7)} recorded ${String(r.known).padEnd(6)} ${state}`);
+          : r.source === "out_of_cycle" ? "no new out-of-cycle change" : "no new version";
+        const label = r.source === "out_of_cycle" ? "meta-occ" : r.platform;
+        console.log(`${label.padEnd(8)} recorded ${String(r.known).padEnd(10)} ${state}`);
+        for (const w of r.warnings || []) console.log(`${"".padEnd(8)} WARNING: ${w}`);
       }
     }
     if (results.some((r) => r.error)) process.exit(1);
