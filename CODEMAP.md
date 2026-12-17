@@ -1,0 +1,90 @@
+# Code Map - dotads
+
+Run `codemap --find <terms>` here, not in dotfiles. Verify the reported
+owner in this checkout. Without codemap, follow these links and search the
+owner and its callers with `rg`. Use `node bin/dotads` for this revision:
+the installed command can point at a different clone.
+
+<!-- codemap:coverage
+*
+bin/*
+packages/*/*
+skills/*/SKILL.md
+knowledge/algorithms/*
+knowledge/experiments/*
+tests/*
+.github/workflows/*
+!.gitignore
+!CODEMAP.md
+!**/__pycache__
+-->
+
+<!-- codemap:inventory:start (rendered by codemap; do not edit) -->
+
+| Coverage pattern | Members |
+|---|---|
+| `*` | 13 |
+| `bin/*` | 8 |
+| `packages/*/*` | 3 |
+| `skills/*/SKILL.md` | 3 |
+| `knowledge/algorithms/*` | 3 |
+| `knowledge/experiments/*` | 1 |
+| `tests/*` | 7 |
+| `.github/workflows/*` | 2 |
+
+<!-- codemap:inventory:end -->
+
+## Quick find
+
+- [Offline analyst MER, ab-test, breakdown and cohort](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
+
+- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data, not campaign executors.
+- [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
+- [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
+- [BM workspace isolation](bin/_dotads-workspace.mjs): local account workspace selection and persistence.
+- [Python SDK provider](bin/_dotads-meta-provider.py): Meta request adapter; test against substituted HTTP.
+- [CPAS collaborative ads](skills/meta-ads-cli/references/cpas-collaborative-ads.md): catalog and audience constraints, not website tracking.
+- [Algorithm era freshness](packages/registry/index.mjs): source validation and historical comparison rules.
+- [Experiment learning and survivorship bias](packages/learning/index.mjs): de-identification, strata and outcome checks.
+- [Changelog watch](packages/registry/watch.mjs): online version discovery; test parsers offline, do not run the watcher to validate a map.
+
+## Contracts
+
+- [README.md](README.md): companion integration and local checks.
+- [STATUS.md](STATUS.md): current handoff, not release evidence.
+- [TASKS.md](TASKS.md): work queue including deferred integrations.
+- [DECISIONS.md](DECISIONS.md): accepted engineering constraints.
+- [ARCHITECTURE.md](ARCHITECTURE.md): ownership and private versus collective data.
+- [dot-module.json](dot-module.json): exported commands, skills and lifecycle hooks.
+- [package.json](package.json): test and lint scripts; Python provider tests are separate.
+- [bin/](bin/): executable entry points and private adapters.
+- [bin/dotads-doctor](bin/dotads-doctor): local installation checks.
+- [bin/dotads-reconcile](bin/dotads-reconcile): post-pull workspace reconciliation, not a read-only check.
+
+## Skills and data
+
+- [skills/](skills/): companion skills; web tracking belongs to the dotfiles signal engines.
+- [skills/dotads/SKILL.md](skills/dotads/SKILL.md): select a platform or offline evidence workflow.
+- [skills/meta-ads-cli/SKILL.md](skills/meta-ads-cli/SKILL.md): Meta operations and review gates.
+- [skills/meta-ads-scout/SKILL.md](skills/meta-ads-scout/SKILL.md): public ad library research.
+- [packages/](packages/): registry and learning modules used by the CLI.
+- [knowledge/](knowledge/): reviewed public data only; no private reports.
+- [knowledge/algorithms/meta/](knowledge/algorithms/meta/): Meta attribution and delivery changes.
+- [knowledge/algorithms/google/](knowledge/algorithms/google/): Google version and measurement notes.
+- [knowledge/algorithms/tiktok/](knowledge/algorithms/tiktok/): TikTok platform notices.
+- [knowledge/experiments/meta/](knowledge/experiments/meta/): de-identified Meta observations; compare like markets, objectives and funnels.
+
+## Offline verification and automation
+
+- [tests/analyst-test.py](tests/analyst-test.py): synthetic aggregate math, invalid inputs and stratum separation.
+
+- [tests/](tests/): synthetic fixtures; never use customer accounts.
+- [tests/dotads-learning-registry-test.mjs](tests/dotads-learning-registry-test.mjs): registry and experiment semantics.
+- [tests/dotads-changelog-watch-test.mjs](tests/dotads-changelog-watch-test.mjs): saved responses and layout canaries.
+- [tests/_dotads-workspace-test.mjs](tests/_dotads-workspace-test.mjs): workspace isolation.
+- [tests/dotads-meta-test](tests/dotads-meta-test): CLI validation and planning regressions.
+- [tests/dotads-meta-mcp-test](tests/dotads-meta-mcp-test): local mock bridge.
+- [tests/_dotads-meta-provider-test.py](tests/_dotads-meta-provider-test.py): Python SDK contracts with no live account.
+- [.github/](.github/): repository automation.
+- [.github/workflows/ci.yml](.github/workflows/ci.yml): hosted verification including provider contracts.
+- [.github/workflows/changelog-watch.yml](.github/workflows/changelog-watch.yml): scheduled external checks and issue reporting.
