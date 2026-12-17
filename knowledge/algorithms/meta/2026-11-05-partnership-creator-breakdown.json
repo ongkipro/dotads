@@ -1,0 +1,23 @@
+{
+  "id": "meta-2026-11-05-partnership-creator-breakdown",
+  "platform": "meta",
+  "rollout": "immediate",
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
+  "severity": "info",
+  "last_verified": "2026-12-17",
+  "category": "measurement",
+  "effective_date": "2026-11-05",
+  "era_tag": "meta:2026q4-pa-creator-breakdown",
+  "summary": "Out-of-cycle, all versions: Ads Insights adds the pa_creator_ig_handle breakdown for partnership ads (impressions, reach, inline_link_clicks, video p25-p100). It cannot combine with other breakdowns. Reporting only; no delivery or attribution change.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "2026 Out-Of-Cycle Changes: Partnership ads creator breakdown",
+      "date": "2026-11-05",
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-2026#november-5-2026"
+    }
+  ]
+}

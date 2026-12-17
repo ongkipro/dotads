@@ -16,6 +16,12 @@ export const SOURCES = {
   tiktok: "https://business-api.tiktok.com/portal/docs/whats-new/",
 };
 
+/** Meta changes outside version releases ("Applies to all versions"), one page per year.
+ * The cross-year index lags these pages, so read the year pages themselves. */
+export const metaOutOfCyclePage = (year) =>
+  `https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-${year}.md`;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
 const SOURCE_TITLES = {
   google: "Google Ads API Release Notes",
   meta: "Meta Marketing API Changelog",
@@ -72,6 +78,25 @@ export function isTikTokWhatsNewPage(html) {
   } catch {
     return false;
   }
+}
+
+/** Out-of-cycle year page: one "### Month D, YYYY" heading per change date. */
+export function parseMetaOutOfCycleDates(text) {
+  const dates = new Set();
+  for (const m of text.matchAll(/^#{2,4} (January|February|March|April|May|June|July|August|September|October|November|December) (\d{1,2}), (\d{4})\s*$/gm)) {
+    dates.add(`${m[3]}-${String(MONTHS.indexOf(m[1]) + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`);
+  }
+  return [...dates].sort();
+}
+
+/** Latest out-of-cycle date the registry already cites as a Meta source. */
+export function knownMetaOutOfCycle(entries) {
+  let known = null;
+  for (const e of entries) {
+    if (e.platform !== "meta" || !(e.sources || []).some((s) => /\/out-of-cycle-changes\//.test(s.url))) continue;
+    if (!known || e.effective_date > known) known = e.effective_date;
+  }
+  return known;
 }
 
 export async function fetchOfficialPage(url) {
@@ -145,6 +170,65 @@ export function buildDraft(platform, finding, known, today) {
   return { file, entry, title, body };
 }
 
+/** Draft for an undocumented out-of-cycle date; summary and category stay for a human to fill. */
+export function buildOutOfCycleDraft(date, known, today) {
+  const year = date.slice(0, 4);
+  const [, month, day] = date.split("-").map(Number);
+  const url = `https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-${year}#${MONTHS[month - 1].toLowerCase()}-${day}-${year}`;
+  const entry = {
+    id: `meta-${date}-out-of-cycle`,
+    platform: "meta",
+    category: "api",
+    effective_date: date,
+    rollout: "immediate",
+    api_versions_affected: [],
+    era_tag: `meta:occ-${date}`,
+    severity: "info",
+    summary: "",
+    sources: [{ type: "official_changelog", title: `${year} Out-Of-Cycle Changes`, date, url }],
+    last_verified: today,
+  };
+  const file = `knowledge/algorithms/meta/${date}-out-of-cycle.json`;
+  const title = `changelog-watch: meta out-of-cycle ${date}`;
+  const body = [
+    `New Meta out-of-cycle change dated **${date}** (applies to all API versions). The registry cites out-of-cycle changes through ${known}.`,
+    "",
+    `Official source: ${url}`,
+    "",
+    `Draft for \`${file}\`. Rename the id and file after the change, choose \`category\` and \`severity\`, and fill \`summary\` from the official text: \`dotads changelog check\` rejects the empty summary. Skip changes with no delivery, measurement or API effect on our workflows, but record that decision in the issue.`,
+    "",
+    "```json",
+    JSON.stringify(entry, null, 2),
+    "```",
+  ].join("\n");
+  return { file, entry, title, body };
+}
+
+async function checkMetaOutOfCycle(known, fetchText, today) {
+  const knownYear = Number(known.slice(0, 4));
+  const dates = parseMetaOutOfCycleDates(await fetchText(metaOutOfCyclePage(knownYear)));
+  if (!dates.includes(known)) {
+    throw new Error(`out-of-cycle page for ${knownYear} no longer lists the recorded ${known}; the page layout may have changed`);
+  }
+  // A new year's page may not exist yet (HTTP 404 or an empty/soft-404 page): warn, never pass silently.
+  const warnings = [];
+  for (let year = knownYear + 1; year <= Number(today.slice(0, 4)); year++) {
+    let found = [];
+    try {
+      found = parseMetaOutOfCycleDates(await fetchText(metaOutOfCyclePage(year)));
+    } catch (err) {
+      if (!/HTTP 404/.test(String(err?.message || err))) throw err;
+    }
+    if (!found.length) warnings.push(`no out-of-cycle dates readable for ${year}; check ${metaOutOfCyclePage(year)} by hand`);
+    dates.push(...found);
+  }
+  const found = dates.filter((d) => d > known).map((date) => {
+    const draft = buildOutOfCycleDraft(date, known, today);
+    return { version: `occ-${date}`, date, url: draft.entry.sources[0].url, draft };
+  });
+  return { found, warnings };
+}
+
 /** Check every source; one failing source never hides findings from the others. */
 export async function runWatch({ entries, fetchText = fetchOfficialPage, today }) {
   const known = knownVersions(entries);
@@ -158,6 +242,14 @@ export async function runWatch({ entries, fetchText = fetchOfficialPage, today }
     } catch (err) {
       results.push({ platform, known: k, found: [], error: String(err?.message || err) });
     }
+  }
+  const occ = knownMetaOutOfCycle(entries);
+  try {
+    if (!occ) throw new Error("the registry cites no Meta out-of-cycle change to compare against");
+    const { found, warnings } = await checkMetaOutOfCycle(occ, fetchText, today);
+    results.push({ platform: "meta", source: "out_of_cycle", known: occ, found, ...(warnings.length ? { warnings } : {}) });
+  } catch (err) {
+    results.push({ platform: "meta", source: "out_of_cycle", known: occ, found: [], error: String(err?.message || err) });
   }
   return results;
 }

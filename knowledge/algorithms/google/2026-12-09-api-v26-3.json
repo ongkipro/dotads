@@ -1,0 +1,22 @@
+{
+  "id": "google-2026-12-09-api-v26-3",
+  "platform": "google",
+  "category": "api",
+  "effective_date": "2026-12-09",
+  "rollout": "immediate",
+  "api_versions_affected": [
+    "v26.3"
+  ],
+  "era_tag": "google:2026q4-v26-3",
+  "severity": "info",
+  "summary": "Google Ads API v26.3 minor release (no breaking changes): LiftOutcome enum and outcome metrics for Brand, Conversion, A/B + Conversion and Search Lift reports; read-only PartnerMatchUserListView; wider hotel itinerary and vertical ads segment compatibility; multi-party approval documentation clarified.",
+  "sources": [
+    {
+      "type": "official_release_notes",
+      "title": "Google Ads API Release Notes (v26.3)",
+      "date": "2026-12-09",
+      "url": "https://developers.google.com/google-ads/api/docs/release-notes"
+    }
+  ],
+  "last_verified": "2026-12-17"
+}

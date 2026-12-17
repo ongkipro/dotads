@@ -1,7 +1,8 @@
 name: changelog watch
 
 # Weekly read of the official Meta, Google Ads, and TikTok changelog pages. A new
-# API version opens one issue with a draft knowledge/algorithms entry; nothing is
+# API version or Meta out-of-cycle date opens one issue with a draft
+# knowledge/algorithms entry; nothing is
 # committed. A source that cannot be read fails the run, so a changed page layout
 # never passes silently.
 on:
@@ -41,7 +42,7 @@ jobs:
           node bin/dotads changelog watch --issues-dir "$RUNNER_TEMP/changelog-issues"
           echo "status=$?" >> "$GITHUB_OUTPUT"
 
-      - name: Open one issue per new version
+      - name: Open one issue per new version or out-of-cycle date
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

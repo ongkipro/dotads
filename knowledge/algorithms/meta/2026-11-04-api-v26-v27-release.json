@@ -4,17 +4,26 @@
   "category": "api",
   "effective_date": "2026-11-04",
   "rollout": "immediate",
-  "api_versions_affected": ["v26.0", "v27.0"],
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
   "era_tag": "meta:2026q4-api-v27",
   "severity": "breaking_api",
-  "summary": "Marketing API v27.0 released (v24.0 retired 2026-11-10): instagram explore and messenger_positions removed; lookalike_spec inherits geo dynamically; OUTCOME_SALES OS/device filters auto-enable Expanded Mobile Device Reach unless explicitly 0; product_extensions auto-enrollment requires explicit OPT_OUT when unwanted.",
+  "summary": "v27.0 (2026-11-04): Catalog Batch API deprecated for items_batch; meta_moment_maker_spec removed for third-party apps (use reachfrequencypredictions product_type ADS_BURST/ADS_SUPER_BURST); eligible Sales ad sets that target user_device/user_os default 'Reach more people across other mobile devices' on unless device=0; lookalike_spec country/location_spec rejected; product_extensions may auto-enable on high-confidence catalog matches unless OPT_OUT; lead form phone_otp_verification_type. Device default and lookalike rejection reach all versions about 90 days after launch (date TBC). Placement removals (Instagram Explore Feed, Messenger Stories) came with v26.0 (2026-07-29), not v27.0.",
   "sources": [
     {
       "type": "official_changelog",
-      "title": "Meta Marketing API v26.0 & v27.0 Changelog",
+      "title": "Marketing API Version 27.0 changelog",
       "date": "2026-11-04",
-      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/"
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version27.0"
+    },
+    {
+      "type": "official_changelog",
+      "title": "Marketing API Version 26.0 changelog",
+      "date": "2026-07-29",
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version26.0"
     }
   ],
-  "last_verified": "2026-12-02"
+  "last_verified": "2026-12-17"
 }

@@ -8,6 +8,9 @@ Updated: 2026-12-17
 
 ## Done
 
+### T-005: Registry refresh and Meta out-of-cycle watch
+- **Done 2026-12-17.** Official pages only: Google v26.3; corrected Meta v26/v27 attribution and added the 90-day all-version window; three Meta out-of-cycle entries; official Engineering at Meta source for Long Memory Search. `changelog watch` now reads the yearly `occ-YYYY` pages (canary on the newest cited date; a missing future-year page is tolerated) and drafts issues. Offline tests cover parsing, drafts, canary loss and HTTP failures.
+
 ### T-003: Implement offline `dotads-google` validation and planning
 - **Local result 2026-12-17:** `npm test`, `npm run lint`, `codemap --check` and `actionlint` passed with synthetic manifests after independent review; no credentials, network requests, account data, API mutations, or `--apply` implementation. Live Google Ads API access and the official MCP bridge are explicitly outside this result.
 - **Risk:** R2.

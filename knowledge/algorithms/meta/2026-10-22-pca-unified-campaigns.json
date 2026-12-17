@@ -1,0 +1,23 @@
+{
+  "id": "meta-2026-10-22-pca-unified-campaigns",
+  "platform": "meta",
+  "rollout": "immediate",
+  "api_versions_affected": [
+    "v26.0",
+    "v27.0"
+  ],
+  "severity": "info",
+  "last_verified": "2026-12-17",
+  "category": "api",
+  "effective_date": "2026-10-22",
+  "era_tag": "meta:2026q4-pca-unified",
+  "summary": "Out-of-cycle, all versions: campaign groups accept is_pca_unified=true at creation for the PCA Unified (collaborative ads) flow; requires OUTCOME_SALES and is immutable after creation. Readable by any app.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "2026 Out-Of-Cycle Changes: PCA Unification",
+      "date": "2026-10-22",
+      "url": "https://developers.facebook.com/documentation/ads-commerce/marketing-api/out-of-cycle-changes/occ-2026#october-22-2026"
+    }
+  ]
+}
