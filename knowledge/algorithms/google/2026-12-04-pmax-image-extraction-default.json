@@ -1,0 +1,23 @@
+{
+  "id": "google-2026-12-04-pmax-image-extraction-default",
+  "platform": "google",
+  "category": "algorithm",
+  "effective_date": "2026-12-04",
+  "rollout": "immediate",
+  "api_versions_affected": [
+    "v26.2",
+    "v26.3"
+  ],
+  "era_tag": "google:2026q4-pmax-image-extraction",
+  "severity": "info",
+  "summary": "Starting 2026-12-04, image extraction (AssetAutomationType.GENERATE_IMAGE_EXTRACTION) defaults to OPTED_IN for newly created Performance Max campaigns across Google Ads API, UI, and Editor, even when account-level Dynamic Image Extensions (isImageExtractionAdExtensionEnabled) are disabled. Existing PMax campaigns keep their current settings. Pass asset_automation_settings with GENERATE_IMAGE_EXTRACTION=OPTED_OUT at creation when unwanted; updating asset_automation_settings replaces the entire array.",
+  "sources": [
+    {
+      "type": "official_developer_blog",
+      "title": "Upcoming changes to image extraction in Performance Max campaigns starting December 4, 2026",
+      "date": "2026-10-21",
+      "url": "https://developers.google.com/ads/blog/posts/2026/10/upcoming-changes-to-image-extraction-in"
+    }
+  ],
+  "last_verified": "2026-12-20"
+}

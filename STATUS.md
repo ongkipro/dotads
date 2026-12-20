@@ -1,11 +1,11 @@
 # Status — dotads
 
-Updated: 2026-12-17
+Updated: 2026-12-20
 Status: Active standalone ecosystem repository (Wave 3 extracted from `~/dotfiles`)
 State: READY
 
 ## Now
-- Registry refreshed 2026-12-17 from official pages: Google v26.3, corrected Meta v26/v27 attribution, three Meta out-of-cycle changes (creative audience pairing, PCA unified, partnership creator breakdown). Meta device expansion and lookalike rejection reach all versions about 90 days after v27.0 (date TBC).
+- Registry refreshed 2026-12-20 from official pages (15 entries): Google v26.3 + PMax `GENERATE_IMAGE_EXTRACTION` default opt-in (2026-12-04); TikTok v1.3 Dec 2026 Upgraded Smart+ updates & 2027-01-01 Legacy Manual Flow sunset; Meta v26/v27 attribution, three Meta out-of-cycle changes, and primary Engineering at Meta source for Long Memory Search Modeling. Meta device expansion and lookalike rejection reach all versions about 90 days after v27.0 (date TBC).
 - `dotads-meta analyst` computes MER, A/B conversion significance, grouped ROAS and mature cohort payback offline. `dotads-google` validates synthetic Google Ads manifests and emits validate-only plans offline. Both are on `main`; verify the installed revision before use.
 - Meta Ads CLI (`dotads-meta`, `dotads-meta-mcp`), workspace engine, Python SDK adapter, and skills (`meta-ads-cli`, `meta-ads-scout`, `dotads`) extracted cleanly from `~/dotfiles`.
 - [Source map](CODEMAP.md) covers commands, skills, data and offline tests. Use `npm run lint` for current registry and experiment counts.

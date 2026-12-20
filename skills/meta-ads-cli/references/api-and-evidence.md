@@ -1,6 +1,6 @@
 # Meta Ads API and Evidence Record
 
-Reviewed: **2026-11-13**. Read this for changing API/algorithm claims, then fetch
+Reviewed: **2026-12-20**. Read this for changing API/algorithm claims, then fetch
 the relevant current official page and installed command help. Documentation
 dates do not prove a live account's eligibility or successful request.
 
@@ -20,6 +20,9 @@ dates do not prove a live account's eligibility or successful request.
 | [Lattice, 2023-05-11](https://ai.meta.com/blog/ai-ads-performance-efficiency-meta-lattice/) | Cross-domain/objective learning and ranking architecture; not proof that Lattice alone runs every auction or imposes the local copy rules. |
 | [GEM, 2026-10-13](https://engineering.fb.com/2026/10/13/ml-applications/generative-ads-model-gem-scaling-frontier-ads-ai/) | A central foundation model transfers representations/knowledge to downstream models. Campaign fragmentation does not prove loss of its user history. |
 | [GenRecs, 2026-10-19](https://engineering.fb.com/2026/10/19/ml-applications/genrecs-tokenization-transforming-ads-recommendation-at-meta-with-stable-model-vocabulary/) | Semantic tokens support retrieval/ranking with GEM and Adaptive Ranking Model. Similar content sharing tokens does not prove duplicate ads are dropped under an Entity Collapse rule. |
+| [28-day app value optimization, 2026-12-02](https://business.meta.com/news/28d-app-value-optimzation/) | App campaigns (eligible Android; iOS testing) can optimize in-app purchase value over 28 days beside 7 days. Not for website or CPAS website+app Sales campaigns. |
+| [Long Memory Search Modeling, 2026-12-04](https://engineering.fb.com/2026/12/04/ml-applications/meta-long-memory-search/) | Ads ranking retrieves weekly summaries of relevant older engagement signals per ad request (Meta-reported +1% CTR, +1.2% CVR on FB Feed/Reels). No setting; no era break for comparisons. |
+
 
 The public developer documentation was retrieved through its Markdown URLs or
 Accept: text/markdown after the browser fetch was throttled. No authentication

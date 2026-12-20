@@ -1,0 +1,22 @@
+{
+  "id": "tiktok-2026-12-11-smart-plus-and-legacy-manual-sunset",
+  "platform": "tiktok",
+  "category": "api",
+  "effective_date": "2026-12-11",
+  "rollout": "staged",
+  "api_versions_affected": [
+    "v1.3"
+  ],
+  "era_tag": "tiktok:2026q4-smart-plus-migration",
+  "severity": "breaking_api",
+  "summary": "TikTok API for Business v1.3 December 2026 updates: Upgraded Smart+ Campaign/Ad Group endpoints (/smart_plus/*) added customer_lifecycle_strategy + excluded_audience_ids (campaign-level existing-customer exclusions), scale_budget_setting (Safe Budget Increase targeting CPA with BUDGET_MODE_DAY / SCALE_BUDGET), catalog_carousel_settings (collage carousel and single catalog image), and HTML end cards (/file/html/upload/). Breaking deprecation effective 2027-01-01: /campaign/create/, /campaign/copy/task/create/, /adgroup/create/, /ad/create/, and /ad/aco/create/ will stop supporting creating or copying non-Search Legacy Manual Flow campaigns (and ad groups/ads under them) for Sales, App Promotion, and Lead Generation; migrate to Upgraded Smart+ APIs.",
+  "sources": [
+    {
+      "type": "official_changelog",
+      "title": "What's New — TikTok API for Business v1.3 (December 2026 & January 2027 Legacy Manual deprecation)",
+      "date": "2026-12-11",
+      "url": "https://business-api.tiktok.com/portal/docs/whats-new/v1.3"
+    }
+  ],
+  "last_verified": "2026-12-20"
+}
