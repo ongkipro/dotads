@@ -4,6 +4,10 @@ Updated: 2026-12-17
 
 ## Open
 
+### T-018: Route private workspace sessions through AdsMap
+- **REQ-12 / R3.** Seed blank, portable navigation guides for both data roots on install. Preserve existing files and shortcuts. Do not inspect client records, migrate legacy data or change custom roots.
+- **Done when:** offline tests verify both agent entry points, links, modes, repeats, collisions and exclusions; repo checks and independent review pass.
+
 ### T-017: Screen account trends and experiments offline
 - **REQ-11 / R3.** Use one verified BM/account pair and matched ad grain. Distinguish capture age, maturity, coverage and measurement era. Separate purchase and CPAS segment ledgers. No remote calls, orders, mutations or automated spend decisions.
 - **Done when:** fixtures cover weighted metrics, missing/zero evidence, mismatched scopes, product ambiguity and dual targets; routed local checks, independent review and ledger checks pass.

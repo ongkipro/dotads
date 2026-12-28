@@ -212,6 +212,58 @@ export function metaWorkspaceStatus(install = false) {
   return install ? metaLocation() : location;
 }
 
+// A failed write must not leave a partial agent guide at the final path.
+function publishGuide(target, bytes) {
+  const temporary = target + '.' + randomUUID() + '.tmp';
+  noLinks(temporary, true);
+  const fd = fs.openSync(temporary, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    try { fs.linkSync(temporary, target); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  } finally { fs.unlinkSync(temporary); }
+}
+
+function matchesGuide(target, bytes) {
+  try {
+    const st = fs.lstatSync(target);
+    if (!st.isFile() || st.nlink !== 1 || st.uid !== process.getuid() || st.size !== bytes.length) return false;
+    const fd = fs.openSync(target, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    try {
+      const opened = fs.fstatSync(fd);
+      if (opened.dev !== st.dev || opened.ino !== st.ino) return false;
+      const buffer = Buffer.alloc(bytes.length);
+      return fs.readSync(fd, buffer) === bytes.length && buffer.equals(bytes);
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+
+// Only default, verified data roots get entry guides. Local notes always win.
+export function installWorkspaceGuides() {
+  const { mode, root } = metaWorkspaceStatus();
+  if (mode !== 'current') return;
+  const parent = path.dirname(root);
+  for (const [directory, readme, map] of [[parent, 'home', 'index'], [root, 'meta', 'meta-map']]) {
+    const guides = { README:readme, CODEMAP:map, AGENTS:'agent', CLAUDE:'agent' };
+    for (const [name, template] of Object.entries(guides)) {
+      const target = path.join(directory, name + '.md');
+      const bytes = fs.readFileSync(new URL('../workspace/' + template + '.md', import.meta.url));
+      if (!fs.lstatSync(target, { throwIfNoEntry:false })) publishGuide(target, bytes);
+      if (template === 'agent' && !matchesGuide(target, bytes))
+        console.error(`NOTICE: Preserved ~/dotads/${directory === root ? 'meta/' : ''}${name}.md; verify linked, unreadable or custom instructions before starting an agent.`);
+    }
+    syncDir(directory);
+  }
+  const shortcut = path.join(os.homedir(), 'meta');
+  try { fs.symlinkSync('dotads/meta', shortcut, 'dir'); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    if (!fs.lstatSync(shortcut).isSymbolicLink() || fs.readlinkSync(shortcut) !== 'dotads/meta')
+      console.error('NOTICE: ~/meta already exists. Use cd ~/dotads/meta instead.');
+  }
+}
+
 // Scan metadata only in a preview. Never dereference a link during copy.
 // Derived package trees may contain relative links; they must stay inside their own BM.
 function inventory(base) {

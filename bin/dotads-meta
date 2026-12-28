@@ -462,6 +462,7 @@ Subcommands:
       New reports live in ~/dotads/meta/<name> (<id>)/ (0700).
   workspace status | install | migrate [--apply]
       Offline only. Inspect the root, install private folders, or preview a legacy migration.
+      Install adds missing guides and a free ~/meta shortcut on the default current root only.
       Stop all writers and obtain private-data approval before applying. Never deletes originals.
       Select --bm <KEY> on account/report/campaign commands when multiple BMs exist.
 
@@ -4871,6 +4872,7 @@ function main() {
       const [action, flag] = rest;
       if (rest.length === 1 && ["status", "install"].includes(action)) {
         const location = workspace.metaWorkspaceStatus(action === "install");
+        if (action === "install" && location.mode === "current") workspace.installWorkspaceGuides();
         console.log(JSON.stringify(location));
         if (location.mode === "legacy") console.error("NOTICE: Legacy workspace retained. Preview: dotads-meta workspace migrate");
       } else if (action === "migrate" && (rest.length === 1 || (rest.length === 2 && flag === "--apply"))) {

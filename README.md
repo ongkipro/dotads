@@ -152,8 +152,20 @@ dotads-meta workspace install
 dotads-meta workspace status
 ```
 
-- Fresh install: prepare `~/dotads/meta`. Repeating setup does not copy other devices' data. The companion post-pull hook also reconciles named profiles through the existing setup command. Without Node, install Node before using the companion.
-- Existing installation: a populated `~/Documents/dotads-meta-report` remains active until explicitly migrated. Two roots without a matching migration receipt require manual reconciliation. `DOTADS_WORKSPACE_ROOT` overrides the **Meta base** for a process, not a parent or individual BM. Migration refuses overrides.
+On the default current root, `workspace install` (also run by the offline
+post-pull hook) seeds missing README, CODEMAP, AGENTS and CLAUDE files in
+both `~/dotads` and `~/dotads/meta` from [blank templates](workspace/).
+It never replaces existing guides. If an agent file differs, is linked, or
+cannot be verified, check the notice and compare both agent files with
+`workspace/agent.md` before starting a session. Review local edits manually
+when templates change. The data maps are read directly; only this Git checkout uses the
+`codemap` tool. If free, `~/meta` becomes a relative link to `dotads/meta`.
+From home run `cd meta`, check `pwd -P`, then start `pi` or `claude`.
+If that name is taken, use `cd ~/dotads/meta`. After an approved migration,
+run `workspace install` again. Legacy and custom roots get no guides or shortcut.
+
+- Fresh install: prepare `~/dotads/meta`. Repeating setup does not copy other devices' data. The [post-pull hook](bin/dotads-reconcile) runs `workspace install` before `setup --workspace-only` for named profiles. Without Node, install Node before using the companion.
+- Existing installation: a populated `~/Documents/dotads-meta-report` remains active until explicitly migrated. Two roots without a matching migration receipt require manual reconciliation. This includes a legacy backup restored after a fresh install: the existence of the destination, even empty, blocks migration. Preserve both roots and verify their contents before any recovery. `DOTADS_WORKSPACE_ROOT` overrides the **Meta base** for a process, not a parent or individual BM. Migration refuses overrides.
 - Preview: `dotads-meta workspace migrate` checks sizes, link safety, BM/account registration and folder collisions before staging. Stop all writers, old clients and dashboard processes before copying. Check free space, owner permissions and consent to copy **all private files** (including hidden files and nested projects). A root-level `.pi` session directory stays behind.
 - Only with approval: `dotads-meta workspace migrate --apply`. Stage privately on the destination filesystem, compare SHA-256 per regular file, check inventory, relative links, BM/account registries and source stability, then publish the whole tree. Original files remain independent. External hard links become private copies, not links back to caches. Only relative links contained in the same top-level directory are allowed. Failed staging is left private for inspection. No automatic cleanup, merge, or repeated copy.
 - Verify `workspace status` reports `current` and inspect any custom scripts, absolute paths and local developer projects separately. This is a data copy, not a rewrite of signed historical evidence or application settings. Roll back **before new writes** by selecting the old base explicitly with `DOTADS_WORKSPACE_ROOT="$HOME/Documents/dotads-meta-report"` for the command. After new writes reconcile differences first. Never use both roots concurrently.

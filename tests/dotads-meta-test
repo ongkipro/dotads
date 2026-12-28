@@ -557,7 +557,7 @@ fi
 
 # 5a2. Real filesystem and child-process contracts for workspace setup/init.
 python3 - "$CMD" "$TMP" <<'PYTEST'
-import json, os, pathlib, stat, subprocess, sys
+import json, os, pathlib, re, stat, subprocess, sys
 cmd, base = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]) / 'workspace-contract'
 base.mkdir()
 env = dict(os.environ)
@@ -582,9 +582,79 @@ for _ in range(2):
     for directory in ('dotads', 'dotads/meta'):
         assert stat.S_IMODE((fresh / directory).stat().st_mode) == 0o700
 assert not (fresh / 'Documents').exists()
-custom = fresh / 'private'
-assert workspace_command(fresh, 'install', DOTADS_WORKSPACE_ROOT=str(custom))['root'] == str(custom)
-workspace_command(fresh, 'migrate', '--apply', ok=False, DOTADS_WORKSPACE_ROOT=str(custom))
+assert (fresh/'meta').is_symlink() and (fresh/'meta').samefile(fresh/'dotads/meta')
+def verify_guides(home):
+    for root, readme, index in [(home/'dotads', 'home', 'index'), (home/'dotads/meta', 'meta', 'meta-map')]:
+        for name, template in [('README', readme), ('CODEMAP', index), ('AGENTS', 'agent'), ('CLAUDE', 'agent')]:
+            guide = root / (name+'.md')
+            assert stat.S_IMODE(guide.stat().st_mode) == 0o600
+            assert guide.read_bytes() == (cmd.parent.parent/'workspace'/(template+'.md')).read_bytes()
+            links = re.findall(r'\]\(([^)]+\.md)\)', guide.read_text())
+            assert links and all((root / link).is_file() for link in links)
+verify_guides(fresh)
+# Exercise the actual offline hook with a synthetic home and no profiles.
+pulled = base/'post-pull'
+pulled.mkdir()
+hook_env = dict(PATH=env['PATH'], HOME=str(pulled), META_ADS_BIN=env['META_ADS_BIN'],
+                SECRETS_ENV_BIN=str(pulled/'no-secrets'), DOTADS_META_PYTHON=str(pulled/'no-sdk'))
+subprocess.run([str(cmd.with_name('dotads-reconcile'))], env=hook_env, capture_output=True,
+               text=True, timeout=30, check=True)
+verify_guides(pulled)
+assert (pulled/'meta').samefile(pulled/'dotads/meta')
+edited = pulled/'dotads/AGENTS.md'
+edited.write_text('private-fixture')
+linked = pulled/'dotads/meta/CLAUDE.md'
+linked.unlink()
+linked.symlink_to(pulled/'outside')
+result = run(['workspace','install'], pulled, check=True)
+assert edited.read_text() == 'private-fixture' and 'private-fixture' not in result.stderr
+assert linked.is_symlink() and not (pulled/'outside').exists()
+assert 'dotads/AGENTS.md' in result.stderr and 'meta/CLAUDE.md' in result.stderr
+# A short write followed by ENOSPC must not publish a damaged file.
+fault = base/'partial-guide.cjs'
+fault.write_text("""
+const fs = require('node:fs'), write = fs.writeFileSync;
+fs.writeFileSync = (fd, data, ...rest) => {
+  if (typeof fd === 'number' && String(data).startsWith('# DotAds agent entry')) {
+    write(fd, data.slice(0, 5));
+    throw Object.assign(new Error('simulated full disk'), {code:'ENOSPC'});
+  }
+  return write(fd, data, ...rest);
+};
+""")
+partial = base/'partial'
+workspace_command(partial, 'install', ok=False, NODE_OPTIONS='--require='+str(fault))
+assert not list((partial/'dotads').glob('AGENTS.md*'))
+workspace_command(partial, 'install')
+verify_guides(partial)
+# A later legacy restore must not silently select or overwrite either tree.
+restored = partial/'Documents/dotads-meta-report'
+restored.mkdir(parents=True, mode=0o700)
+(restored/'keep').write_text('private-fixture')
+for action in ['status','migrate']:
+    workspace_command(partial, action, ok=False)
+verify_guides(partial)
+assert (restored/'keep').read_text() == 'private-fixture'
+taken = base/'linked-shortcut'
+taken.mkdir()
+(taken/'meta').symlink_to(taken/'another')
+assert '~/meta already exists' in run(['workspace','install'], taken, check=True).stderr
+assert os.readlink(taken/'meta') == str(taken/'another')
+assert not (taken/'another').exists()
+occupied = base/'occupied'
+(occupied/'dotads/meta').mkdir(parents=True)
+(occupied/'meta').write_text('existing shortcut name')
+(occupied/'dotads/AGENTS.md').write_text('local instructions')
+(occupied/'dotads/meta/README.md').symlink_to(occupied/'outside')
+assert workspace_command(occupied, 'install')['mode'] == 'current'
+assert (occupied/'meta').read_text() == 'existing shortcut name'
+assert (occupied/'dotads/AGENTS.md').read_text() == 'local instructions'
+assert (occupied/'dotads/meta/README.md').is_symlink() and not (occupied/'outside').exists()
+isolated = base/'override-only'
+custom = isolated / 'private'
+assert workspace_command(isolated, 'install', DOTADS_WORKSPACE_ROOT=str(custom))['root'] == str(custom)
+assert not list(custom.iterdir()) and not (isolated/'dotads').exists() and not (isolated/'meta').is_symlink()
+workspace_command(isolated, 'migrate', '--apply', ok=False, DOTADS_WORKSPACE_ROOT=str(custom))
 
 h = base / 'upgrade-device'
 old, new = h / 'Documents/dotads-meta-report', h / 'dotads/meta'
@@ -602,6 +672,7 @@ os.link(account / 'data.bin', account / 'duplicate.bin')
 (old / '.pi').mkdir()
 (old / '.pi/session').write_text('private-fixture')
 assert workspace_command(h, 'install')['mode'] == 'legacy'
+assert not (old/'AGENTS.md').exists() and not (h/'meta').is_symlink()
 (bm / 'yarn.lock').write_text('package data')
 preview = workspace_command(h, 'migrate')
 assert preview['files'] == 6 and preview['businesses'] == preview['accounts'] == 1

@@ -8,6 +8,7 @@ the installed command can point at a different clone.
 <!-- codemap:coverage
 *
 bin/*
+workspace/*
 packages/*/*
 skills/*/SKILL.md
 knowledge/algorithms/*
@@ -23,8 +24,9 @@ tests/*
 
 | Coverage pattern | Members |
 |---|---|
-| `*` | 15 |
+| `*` | 16 |
 | `bin/*` | 11 |
+| `workspace/*` | 5 |
 | `packages/*/*` | 3 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
@@ -34,7 +36,21 @@ tests/*
 
 <!-- codemap:inventory:end -->
 
+## CodeMap or AdsMap?
+
+Use `codemap --find` in this Git checkout for implementation questions.
+For a client, account, campaign or creative, read the private workspace's
+`CODEMAP.md` directly and run `dotads map` (AdsMap). Never index the private
+workspace with the source-code tool.
+
 ## Quick find
+
+- [Private workspace guide templates](workspace/): install missing copies with `dotads-meta workspace install`; never run repository indexing in the private data tree.
+- [Agent entry](workspace/agent.md): shared Pi and Claude isolation instructions.
+- [Workspace start](workspace/home.md): private root README.
+- [Workspace map](workspace/index.md): platform routing.
+- [Meta operator guide](workspace/meta.md): private Meta README.
+- [Meta data map](workspace/meta-map.md): AdsMap navigation and snapshots.
 
 - [Offline analyst MER, ab-test, breakdown, cohort, fatigue and view-share](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
