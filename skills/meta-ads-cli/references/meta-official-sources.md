@@ -23,10 +23,10 @@ How strong this finding is:
 [third-party] Many repositories and directories describe themselves as "Meta Ads skills" or "Meta Ads MCP". We audited the GitHub landscape on **2026-12-28** and split third-party repositories into two groups:
 
 - **Rejected (hosted third-party MCP / data-exfiltration risk or unaudited):** `Ryze-AI-Adgent/marketing-engineering-skills`, `Ryze-AI-Adgent/meta-ads-skills`, `irinabuht12-oss/google-ads-meta-ads-mcp`, `pipeboard-co/meta-ads-mcp`, `Dataslayer-AI/Marketing-skills`, `kelpi-ai/meta-ads-skills`, `bartlomiejborzucki/meta-ads-agent`, AdsAgent, AdAdvisor, Windsor. Several route client ad accounts/tokens through non-Meta hosted remote MCP servers; none is installed or imported.
-- **Audited and selectively cherry-picked (MIT, local-only, no rival skill added):**
+- **Selected concepts reviewed (MIT, no third-party runtime installed; not a security audit):**
   - `AgriciDaniel/claude-ads` (commit `c2b4bd3`, `2026-12-13`, MIT): 3-dimension cold-start evidence contract (`account_cold_start` / `pixel_cold_start` / `conversion_cold_start`), adversarial vendor-incentive framing for Opportunity Score / auto-apply prompts, and inspiration for deterministic offline `fatigue` and `view-share` diagnostics in `dotads-meta analyst` (re-implemented currency-neutrally with explicit `--min-spend`).
   - `mathiaschu/meta-ads-analyzer` (commit `66b4bfe`, `2026-12-24`, MIT): Breakdown Effect & correct evaluation level (CBO vs ABO/multi-ad), Ad Relevance Diagnostics matrix, and click disambiguation (`Clicks (all)` vs `Link Clicks` vs `Outbound Clicks`).
-  - `YSY-99/meta-ads-api-field-guide` (commit `077a52b`, `2026-04-14`, MIT): operational Marketing API pitfalls, rate-limit headers (`X-Business-Use-Case-Usage`, `x-fb-ads-insights-throttle`, `x-Fb-Ads-Insights-Reach-Header`), and high-impact error subcodes — filtered to keep only verified API behaviors (unverified fixed heuristics such as fixed 20% budget resets were omitted).
+  - `YSY-99/meta-ads-api-field-guide` (commit `077a52b`, `2026-04-14`, MIT): operational Marketing API pitfalls, rate-limit headers (`X-Business-Use-Case-Usage`, `x-fb-ads-insights-throttle`, `x-Fb-Ads-Insights-Reach-Header`), and high-impact error subcodes — treated as investigation leads, not verified API guarantees.
 
 ## 2. The one official AI-assistant asset: Catalogue of API Solutions
 
@@ -38,7 +38,7 @@ What is useful to us (and now reflected in `api-and-evidence.md` / `bin/_dotads-
 
 - **Entity model.** Business → ad account → campaign → ad set → ad → creative. Owned and client assets come from separate edges (`owned_ad_accounts` and `client_ad_accounts`; the same pairing exists for catalogs). Our mismatch between the BM profile label and the account's owning business (cpas playbook §3) is an instance of this.
 - **Status.** Read `effective_status`, not `status`. Create objects `PAUSED` by default. Both match our existing gates.
-- **Minor currency units.** Budgets and spend use the currency's minor unit (offset-1 vs /100 per ISO currency). Always verify account currency offset in Meta.
+- **Minor currency units.** Verify budget and bid offsets separately from Insights spend. Never apply a blanket /100 conversion across endpoints.
 - **Access.** Under Standard Access some permissions return only test or sample data, and real assets need Advanced Access through App Review. This matters only if we run the MCP server through our own app for assets we do not own.
 - **Rate limits & catalogue throttling.** Business Use Case limits apply (`X-Business-Use-Case-Usage`). Back off near the limit and stop on throttling codes (including catalogue `80014`, now included in `_dotads-meta-provider.py` `RATE_LIMIT_CODES`).
 - **Async Insights completion gate.** `async_percent_completion == 100` does not guarantee success; gate on BOTH `async_status == "Job Completed"` AND `async_percent_completion == 100`. From v25.0, failed report runs return `error_code`/`error_message` by default.

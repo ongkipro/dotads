@@ -5,10 +5,11 @@
  * Subcommands:
  *   status
  *   doctor
- *   changelog list [--platform meta|google|tiktok|pinterest] [--json]
+ *   changelog list --platform meta|google|tiktok|pinterest|shopee [--json]
  *   changelog check
  *   changelog watch [--json] [--issues-dir DIR]
- *   learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
+ *   learn query --platform P [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
+ *   learn recall [--root BM_DIR --bm-id ID --account act_ID] < context.json
  *   learn lint
  *   learn contribute <candidate.json> [--dry-run]
  *   help
@@ -17,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { loadChangelogs, evaluateEraFreshness } from "../packages/registry/index.mjs";
+import { loadChangelogs, evaluateEraFreshness, VALID_PLATFORMS, parseEvidenceJson } from "../packages/registry/index.mjs";
 import { loadReviewed, runWatch, writeIssueFiles } from "../packages/registry/watch.mjs";
 import { loadExperiments, queryExperiments, validateExperimentRecord } from "../packages/learning/index.mjs";
 
@@ -40,7 +41,7 @@ Umbrella subcommands:
       Show installed platform CLIs, algorithm changelog counts, and empirical corpus summary.
   doctor
       Run read-only health verification (dotads-doctor).
-  changelog list [--platform P] [--json]
+  changelog list --platform P [--json]
       List primary-sourced platform algorithm, API, and measurement shifts.
   changelog check
       Validate all knowledge/algorithms/**/*.json files against the registry schema.
@@ -50,8 +51,13 @@ Umbrella subcommands:
       than the registry cites, and Engineering at Meta posts about ads newer than the registry
       cites (minus knowledge/watch-reviewed.json), each with a draft entry. Exit 1 when a source
       cannot be read.
-  learn query [--platform P] [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
+  learn query --platform P [--market M] [--funnel F] [--objective O] [--q TEXT] [--fresh-only] [--json]
       Query de-identified empirical experiments stratified by context and algorithm era.
+  learn recall [--root BM_DIR --bm-id ID --account act_ID] < context.json
+      Compose a private offline brief from a scoped packet and optional account history.
+  learn monitor [--root BM_DIR --bm-id ID --account act_ID] [--after CURSOR]
+                [--runs N --interval-seconds N] < context.json
+      Emit local review changes as JSON Lines. One tick by default; no external calls.
   learn lint
       Validate all knowledge/experiments/**/*.json files (schema, anti-bias fields, zero PII/secrets).
   learn contribute <candidate.json> [--dry-run]
@@ -70,6 +76,9 @@ function parseFlags(argv, spec) {
     const a = argv[i];
     if (!a.startsWith("--")) { pos.push(a); continue; }
     if (!(a in spec)) { console.error(`dotads: unknown option ${a}`); process.exit(2); }
+    if (a === "--platform" && Object.hasOwn(opts, a)) {
+      console.error("dotads: select only one platform"); process.exit(2);
+    }
     if (spec[a]) {
       const val = argv[++i];
       if (val == null) { console.error(`dotads: ${a} requires a value`); process.exit(2); }
@@ -79,6 +88,14 @@ function parseFlags(argv, spec) {
     }
   }
   return { pos, opts };
+}
+
+function scopedFlags(args, spec = {}) {
+  const { pos, opts } = parseFlags(args, { "--platform": true, "--json": false, ...spec });
+  if (pos.length || !VALID_PLATFORMS.has(opts["--platform"])) {
+    console.error("dotads: select exactly one registered --platform"); process.exit(2);
+  }
+  return opts;
 }
 
 function cmdStatus() {
@@ -96,7 +113,8 @@ function cmdStatus() {
 
 async function cmdChangelog(argv) {
   const [action, ...rest] = argv;
-  const { entries, errors } = loadChangelogs(KNOWLEDGE);
+  const list = action === "list" ? scopedFlags(rest) : null;
+  const { entries, errors } = loadChangelogs(KNOWLEDGE, list?.["--platform"]);
   if (action === "check") {
     if (errors.length) {
       for (const e of errors) console.error(`ERROR: ${e}`);
@@ -106,17 +124,16 @@ async function cmdChangelog(argv) {
     return;
   }
   if (action === "list") {
-    const { opts } = parseFlags(rest, { "--platform": true, "--json": false });
+    const opts = list;
     if (errors.length) {
       for (const e of errors) console.error(`ERROR: ${e}`);
       process.exit(1);
     }
-    const filtered = opts["--platform"] ? entries.filter((e) => e.platform === opts["--platform"]) : entries;
     if (opts["--json"]) {
-      console.log(JSON.stringify(filtered.map(({ _file, ...x }) => x), null, 2));
+      console.log(JSON.stringify(entries.map(({ _file, ...x }) => x), null, 2));
       return;
     }
-    for (const e of filtered) {
+    for (const e of entries) {
       console.log(`${e.effective_date}  [${e.platform}:${e.category}]  ${e.severity}  ${e.id}`);
       console.log(`  ${e.summary}`);
     }
@@ -157,9 +174,61 @@ async function cmdChangelog(argv) {
   process.exit(2);
 }
 
+async function cmdRecall(args, watching) {
+  try {
+    const { parseArgs } = await import('node:util');
+    const { recall } = await import('../packages/learning/recall.mjs');
+    const { values, tokens } = parseArgs({ args, options: {
+      root: { type: 'string' }, 'bm-id': { type: 'string' }, account: { type: 'string' },
+      ...(watching ? { runs: { type: 'string' }, 'interval-seconds': { type: 'string' }, after: { type: 'string' } } : {}),
+    }, tokens: true });
+    if (tokens.length !== Object.keys(values).length) throw new Error();
+    let selection;
+    if (['root', 'bm-id', 'account'].some(key => Object.hasOwn(values, key))) {
+      if (!values.root?.trim() || !/^\d+$/.test(values['bm-id']) ||
+          !/^act_\d+$/.test(values.account)) throw new Error();
+      selection = { root: path.resolve(values.root), bm: values['bm-id'], account: values.account };
+    }
+    if (process.stdin.isTTY) throw new Error();
+    const chunks = [];
+    let bytes = 0;
+    for await (const chunk of process.stdin) {
+      bytes += chunk.length;
+      if (bytes > 65536) throw new Error();
+      chunks.push(chunk);
+    }
+    const packet = parseEvidenceJson(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+    if (!VALID_PLATFORMS.has(packet?.platform)) throw new Error();
+    function sources() {
+      for (const dir of ['algorithms', 'experiments']) {
+        if (!fs.lstatSync(path.join(KNOWLEDGE, dir)).isDirectory()) throw new Error();
+      }
+      const cl = loadChangelogs(KNOWLEDGE, packet.platform);
+      const exp = loadExperiments(KNOWLEDGE, cl.entries, packet.platform);
+      if (cl.errors.length || exp.errors.length) throw new Error();
+      return [exp.records, cl.entries];
+    }
+    if (watching) {
+      const { monitor, monitorTick } = await import('../packages/learning/monitor.mjs');
+      await monitor(values, after => monitorTick(packet, ...sources(), selection, after),
+        event => console.log(JSON.stringify(event)));
+    } else {
+      console.log(JSON.stringify(recall(packet, ...sources(), selection), null, 2));
+    }
+  } catch {
+    console.error(watching ? 'Monitor stopped: check options, context and local evidence. No new state confirmed.'
+      : 'Recall refused: check stdin JSON (64 KiB), supported platform, context, sources, registry and account scope.');
+    process.exitCode = 2;
+  }
+}
+
 function cmdLearn(argv) {
   const [action, ...rest] = argv;
-  const cl = loadChangelogs(KNOWLEDGE);
+  if (action === "recall" || action === "monitor") return cmdRecall(rest, action === "monitor");
+  const query = action === "query" ? scopedFlags(rest, {
+    "--market": true, "--funnel": true, "--objective": true, "--q": true, "--fresh-only": false,
+  }) : null;
+  const cl = loadChangelogs(KNOWLEDGE, query?.["--platform"]);
   if (cl.errors.length) {
     for (const e of cl.errors) console.error(`ERROR: ${e}`);
     process.exit(1);
@@ -174,16 +243,8 @@ function cmdLearn(argv) {
     return;
   }
   if (action === "query") {
-    const { opts } = parseFlags(rest, {
-      "--platform": true,
-      "--market": true,
-      "--funnel": true,
-      "--objective": true,
-      "--q": true,
-      "--fresh-only": false,
-      "--json": false,
-    });
-    const exp = loadExperiments(KNOWLEDGE, cl.entries);
+    const opts = query;
+    const exp = loadExperiments(KNOWLEDGE, cl.entries, opts["--platform"]);
     if (exp.errors.length) {
       for (const e of exp.errors) console.error(`ERROR: ${e}`);
       process.exit(1);
@@ -200,10 +261,11 @@ function cmdLearn(argv) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(`matches: ${res.total} (SUPPORTED=${res.verdicts.SUPPORTED}, REFUTED=${res.verdicts.REFUTED}, INCONCLUSIVE=${res.verdicts.INCONCLUSIVE})`);
+    console.log(`[${res.platform}] matches: ${res.total} (SUPPORTED=${res.verdicts.SUPPORTED}, REFUTED=${res.verdicts.REFUTED}, INCONCLUSIVE=${res.verdicts.INCONCLUSIVE})`);
     for (const w of res.warnings) console.log(`WARN: ${w}`);
     for (const r of res.records) {
       console.log(`- [${r.evidence_tier}|${r.freshness}|${r.outcome.verdict}] ${r.id} (${r.platform}/${r.stratum.market_iso}/${r.stratum.funnel_type}, ${r.period_month})`);
+      if (r.review_reasons.length) console.log(`  review only: ${r.review_reasons.join(", ")}`);
       console.log(`  takeaway: ${r.outcome.reusable_takeaway}`);
     }
     return;
@@ -213,8 +275,10 @@ function cmdLearn(argv) {
     if (pos.length !== 1) { console.error("Usage: dotads learn contribute <candidate.json> [--dry-run]"); process.exit(2); }
     const file = path.resolve(pos[0]);
     if (!fs.existsSync(file)) { console.error(`ERROR: file not found: ${file}`); process.exit(1); }
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    const errs = validateExperimentRecord(parsed, file);
+    let parsed;
+    try { parsed = parseEvidenceJson(fs.readFileSync(file, "utf8")); }
+    catch { console.error("Invalid experiment JSON or duplicate key"); process.exit(2); }
+    const errs = validateExperimentRecord(parsed, file, cl.entries);
     if (errs.length) {
       for (const e of errs) console.error(`ERROR: ${e}`);
       process.exit(1);
@@ -241,7 +305,7 @@ function cmdLearn(argv) {
     console.log(`wrote ${dest} — review diff and open PR to submit.`);
     return;
   }
-  console.error("Usage: dotads learn <query|lint|contribute> [options]");
+  console.error("Usage: dotads learn <query|recall|monitor|lint|contribute> [options]");
   process.exit(2);
 }
 
@@ -253,7 +317,7 @@ else if (sub === "doctor") {
   process.exit(r.status ?? 1);
 }
 else if (sub === "changelog") await cmdChangelog(rest);
-else if (sub === "learn") cmdLearn(rest);
+else if (sub === "learn") await cmdLearn(rest);
 else {
   console.error(`dotads: unknown subcommand '${sub}'`);
   usage(2);

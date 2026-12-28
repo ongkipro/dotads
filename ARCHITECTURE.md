@@ -1,6 +1,6 @@
 # Architecture — dotads
 
-Updated: 2026-12-02
+Updated: 2026-12-29
 
 ## System Shape
 
@@ -15,5 +15,6 @@ Updated: 2026-12-02
    - `dotads changelog watch` (`packages/registry/watch.mjs`) reads the official Google Ads release notes, Meta Marketing API changelog, and TikTok "What's New" pages and reports API versions newer than the registry records, plus Meta out-of-cycle (all-version) dates from the yearly `occ-YYYY` pages, because the cross-year index lags them. Each source has a canary (the recorded version must still be readable), so a changed layout fails instead of passing silently. `.github/workflows/changelog-watch.yml` runs it weekly and opens one issue per new version with a draft entry that `changelog check` rejects until a human fills `summary`. Ranking and delivery changes are announced on Engineering at Meta, so it also reads that RSS feed for ads posts newer than the registry cites; posts reviewed as not advertiser-facing are listed with a reason in `knowledge/watch-reviewed.json`.
 4. **3-Tier Anti-Bias Learning Engine (`packages/learning/index.mjs` + `knowledge/experiments/`)**:
    - Tier 1 (Local Private `0700`): raw snapshots, `ads-memory.json`, `NOTES.md`.
-   - Tier 2 (Optional Org Private): team playbooks.
+   - Tier 2 (Optional Org Private): reviewed team playbooks. No shared platform credentials or account snapshots. A selected dotmemory definition can enter a local brief as advisory text only.
    - Tier 3 (Collective Corpus in `knowledge/`): de-identified, stratified, secret-scanned JSON cards storing `SUPPORTED`, `REFUTED`, and `INCONCLUSIVE` outcomes equally.
+5. **Offline learning brief** ([contract](PLAN.md)): `dotads learn recall` composes reviewed registry changes, scoped experiment cards, operator-tagged citations and optional notebook/account context. No background reads, cache, write-back, automatic approval or ad actions. Account history is not evidence of a specific market until independently matched.

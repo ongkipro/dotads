@@ -11,10 +11,10 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { VALID_PLATFORMS, evaluateEraFreshness } from "../registry/index.mjs";
+import { VALID_PLATFORMS, VALID_TRUTH_BASIS, evaluateEraFreshness, matchesEra, calendarDay, parseEvidenceJson } from "../registry/index.mjs";
 
 export const VALID_TIERS = new Set(["E0", "E1", "E2", "E3", "E4"]);
-export const VALID_TRUTH_BASIS = new Set(["vendor_claim", "platform_attributed", "backend_reconciled", "incremental_lift"]);
+export { VALID_TRUTH_BASIS };
 export const VALID_VERDICTS = new Set(["SUPPORTED", "REFUTED", "INCONCLUSIVE"]);
 
 const REQUIRED_STRATUM_KEYS = [
@@ -69,7 +69,7 @@ function scanForLeaks(value, keyPath = "") {
   return leaks;
 }
 
-export function validateExperimentRecord(record, filePath = "<memory>") {
+export function validateExperimentRecord(record, filePath = "<memory>", changelogs) {
   const errors = [];
   if (!record || typeof record !== "object" || Array.isArray(record)) {
     return [`${filePath}: experiment record must be a JSON object`];
@@ -80,6 +80,20 @@ export function validateExperimentRecord(record, filePath = "<memory>") {
   }
   if (!VALID_PLATFORMS.has(record.platform)) {
     errors.push(`${filePath}: invalid platform ${JSON.stringify(record.platform)}`);
+  }
+  if (typeof record.id === "string" && !record.id.startsWith(`exp-${record.platform}-`)) {
+    errors.push(`${filePath}: experiment id must match platform`);
+  }
+  if (!matchesEra(record.platform, record.algorithm_era)) {
+    errors.push(`${filePath}: algorithm_era must match platform`);
+  } else if (changelogs && !changelogs.some(c => c.platform === record.platform && c.era_tag === record.algorithm_era)) {
+    errors.push(`${filePath}: algorithm_era not registered on this platform`);
+  }
+  for (const section of ["stratum", "hypothesis", "design", "outcome"]) {
+    const value = record[section];
+    if (value && Object.hasOwn(value, "platform") && value.platform !== record.platform) {
+      errors.push(`${filePath}: ${section}.platform conflicts with platform`);
+    }
   }
   if (!VALID_TIERS.has(record.evidence_tier)) {
     errors.push(`${filePath}: invalid evidence_tier ${JSON.stringify(record.evidence_tier)}`);
@@ -92,12 +106,12 @@ export function validateExperimentRecord(record, filePath = "<memory>") {
       && record.truth_basis !== "incremental_lift") {
     errors.push(`${filePath}: evidence_tier ${record.evidence_tier} requires backend_reconciled or incremental_lift truth_basis`);
   }
-  if (typeof record.period_month !== "string" || !/^\d{4}-\d{2}$/.test(record.period_month)) {
+  if (typeof record.period_month !== "string" || !calendarDay(record.period_month + "-01")) {
     errors.push(`${filePath}: period_month must be YYYY-MM`);
   } else {
     for (const field of ["period_start", "period_end"]) {
       if (record[field] != null) {
-        if (typeof record[field] !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(record[field])) {
+        if (!calendarDay(record[field])) {
           errors.push(`${filePath}: ${field} must be YYYY-MM-DD`);
         } else if (!record[field].startsWith(`${record.period_month}-`)) {
           errors.push(`${filePath}: ${field} (${record[field]}) must fall within period_month (${record.period_month})`);
@@ -139,7 +153,7 @@ export function validateExperimentRecord(record, filePath = "<memory>") {
   } else {
     if (typeof des.control !== "string" || !des.control.trim()) errors.push(`${filePath}: design.control is required`);
     if (typeof des.treatment !== "string" || !des.treatment.trim()) errors.push(`${filePath}: design.treatment is required`);
-    if (typeof des.duration_days !== "number" || des.duration_days < 1) errors.push(`${filePath}: design.duration_days must be >= 1`);
+    if (!Number.isInteger(des.duration_days) || des.duration_days < 1) errors.push(`${filePath}: design.duration_days must be >= 1`);
   }
 
   // Outcome + confounders (anti-cherry-picking)
@@ -150,7 +164,8 @@ export function validateExperimentRecord(record, filePath = "<memory>") {
     if (!VALID_VERDICTS.has(out.verdict)) {
       errors.push(`${filePath}: outcome.verdict must be SUPPORTED, REFUTED, or INCONCLUSIVE`);
     }
-    if (!Array.isArray(out.confounders) || out.confounders.length === 0) {
+    if (!Array.isArray(out.confounders) || out.confounders.length === 0 ||
+        out.confounders.some(value => typeof value !== "string" || !value.trim())) {
       errors.push(`${filePath}: outcome.confounders must list at least one limitation or confounder`);
     }
     if (typeof out.reusable_takeaway !== "string" || out.reusable_takeaway.trim().length < 10) {
@@ -166,7 +181,7 @@ export function validateExperimentRecord(record, filePath = "<memory>") {
   return errors;
 }
 
-export function loadExperiments(knowledgeRoot, changelogs = []) {
+export function loadExperiments(knowledgeRoot, changelogs = [], platform) {
   const expRoot = path.join(knowledgeRoot, "experiments");
   const records = [];
   const errors = [];
@@ -175,18 +190,18 @@ export function loadExperiments(knowledgeRoot, changelogs = []) {
   if (!fs.existsSync(expRoot)) return { records, errors };
 
   for (const platformDir of fs.readdirSync(expRoot, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!platformDir.isDirectory()) continue;
+    if (!platformDir.isDirectory() || (platform !== undefined && platformDir.name !== platform)) continue;
     const pDir = path.join(expRoot, platformDir.name);
     for (const file of fs.readdirSync(pDir).filter((f) => f.endsWith(".json")).sort()) {
       const full = path.join(pDir, file);
       let parsed;
       try {
-        parsed = JSON.parse(fs.readFileSync(full, "utf8"));
+        parsed = parseEvidenceJson(fs.readFileSync(full, "utf8"));
       } catch (err) {
         errors.push(`${full}: invalid JSON (${err.message})`);
         continue;
       }
-      const errs = validateExperimentRecord(parsed, full);
+      const errs = validateExperimentRecord(parsed, full, changelogs);
       if (parsed && parsed.platform && parsed.platform !== platformDir.name) {
         errs.push(`${full}: platform '${parsed.platform}' does not match directory '${platformDir.name}'`);
       }
@@ -215,9 +230,19 @@ const FRESHNESS_RANK = { CURRENT: 2, WATCH_ERA_SHIFT: 1, STALE_RETEST_REQUIRED: 
  * Stratified query with anti-bias summary statistics.
  * Never silently collapses different funnels/markets; reports survivorship warnings and contradiction counts.
  */
+function reviewReasons(record) {
+  const reasons = [];
+  if (!record.stratum.ad_type) reasons.push("UNTYPED");
+  if (record.truth_basis === "vendor_claim") reasons.push("VENDOR_CLAIM");
+  if (record.evidence_tier === "E0") reasons.push("E0");
+  if (record.freshness !== "CURRENT") reasons.push(record.freshness);
+  return reasons;
+}
+
 export function queryExperiments(records, filter = {}) {
+  if (!VALID_PLATFORMS.has(filter.platform)) throw new Error("Select exactly one registered platform");
   const matches = records.filter((r) => {
-    if (filter.platform && r.platform !== filter.platform) return false;
+    if (r.platform !== filter.platform) return false;
     if (filter.market && r.stratum?.market_iso?.toUpperCase() !== filter.market.toUpperCase()) return false;
     if (filter.funnel && r.stratum?.funnel_type !== filter.funnel) return false;
     if (filter.objective && r.stratum?.objective !== filter.objective) return false;
@@ -255,10 +280,11 @@ export function queryExperiments(records, filter = {}) {
   }
 
   return {
+    platform: filter.platform,
     total: matches.length,
     verdicts: counts,
     freshness: freshnessCounts,
     warnings,
-    records: matches.map(({ _file, ...rest }) => rest),
+    records: matches.map(({ _file, ...rest }) => ({ ...rest, review_reasons: reviewReasons(rest) })),
   };
 }

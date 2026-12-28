@@ -18,7 +18,7 @@ const secretKey = /^(?:access[-_]?token|appsecret[-_]?proof|app[-_]?secret|clien
 
 function fail(message) { throw new Error(`dotads workspace: ${message}`); }
 function object(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
-function canonical(value) {
+export function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (object(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}`;
   return JSON.stringify(value);
@@ -1297,12 +1297,53 @@ function evidenceFor(directory, memory, entries) {
   for (const id of wanted) if (!records.has(id)) fail('learning evidence is missing; no export or reuse allowed');
   return records;
 }
-export function listLearning(root, id) {
-  const { directory } = resolveAccount(root, id), scope = learningScope(root, id), memory = accountMemory(directory, scope);
+// Sync attempts are distinct from published history. Keep provider errors private.
+function syncSignal(directory) {
+  const sync = state(directory);
+  const attempt = sync.unmatched_latest_attempt ?? sync.scopes[sync.last_scope_key]?.latest_attempt;
+  if (!attempt && sync.last_scope_key == null) return { status: 'missing' };
+  if (!['failed', 'partial', 'complete'].includes(attempt?.status)) fail('invalid sync attempt');
+  return { status: attempt.status, fingerprint: hash(canonical(attempt)) };
+}
+
+// Monitor the latest attempt, never a fallback to an older successful revision.
+function latestHistory(directory, scope, records) {
+  const file = contained(directory, 'history.json');
+  if (!fs.existsSync(file)) return null;
+  const index = readJson(file), revision = index.latest_attempt?.revision_id;
+  if (index.schema_version !== VERSION || index.account_id !== scope.ad_account_id ||
+      typeof revision !== 'string' || !/^h_[a-f0-9]{32}$/.test(revision)) fail('invalid history index');
+  const summary = readJson(contained(directory, `reports/history/${revision}/observations.json`));
+  const plan = planHistory({ id: scope.ad_account_id, timezone_name: scope.timezone, currency: scope.currency }, summary.plan.as_of);
+  if (revision !== `h_${hash(canonical(summary)).slice(0, 32)}` || canonical(summary.plan) !== canonical(plan) ||
+      summary.status !== index.latest_attempt.status || summary.periods.length !== plan.periods.length) fail('history revision mismatch');
+  const periods = plan.periods.map((period, i) => {
+    const row = summary.periods[i];
+    if (row.key !== period.key || row.since !== period.since || row.until !== period.until) fail('history period mismatch');
+    if (row.status === 'failed' || row.status === 'partial') return { period: period.key, coverage: 'incomplete' };
+    if (row.status !== 'complete') fail('unexpected history coverage');
+    const record = records.get(row.snapshot_id);
+    if (!record) return { period: period.key, coverage: 'not_synced' };
+    if (row.snapshot_hash !== record.snapshot_hash || prepared(record.collection).status !== 'complete') fail('history evidence mismatch');
+    validateHistoryCollection(record.collection, plan, period);
+    const started = new Date(record.collection.source.started_at).toISOString();
+    const finished = new Date(record.collection.source.finished_at).toISOString();
+    const collectedDay = planHistory(record.collection.account, started).today;
+    if (collectedDay < plan.today) return { period: period.key, coverage: 'collected_early' };
+    const observed = record.collection.insights.some(query => query.rows.length > 0);
+    return { period: period.key, coverage: observed ? 'observed' : 'empty', finished, includes_today: period.includes_incomplete_today };
+  });
+  return { revision, day: plan.today, periods };
+}
+
+export function listLearning(root, id, expected = null) {
+  const { directory } = resolveAccount(root, id), scope = learningScope(root, id);
+  if (expected && (!scope.bm_id || scope.bm_id !== expected.bm || scope.currency !== expected.currency)) fail('requested learning scope mismatch');
+  const memory = accountMemory(directory, scope);
   const entries = memory.entries.filter(entry => scopedEntry(entry, scope)), records = evidenceFor(directory, memory, entries);
   for (const record of records.values()) validateEvidenceRecord(record, scope);
   for (const entry of entries) { validateLearningEntry(entry, scope, records); validateLifecycle(entry, entries); }
-  return { scope, entries, evidence_integrity: 'VERIFIED_BYTES_NOT_ORIGIN', unscoped_entries: memory.entries.filter(entry => !scopedEntry(entry, scope)).length, memory_path: path.join(directory, 'memory/MEMORY.md') };
+  return { scope, entries, ...(expected?.monitor ? { latest: latestHistory(directory, scope, records), sync: syncSignal(directory) } : {}), evidence_integrity: 'VERIFIED_BYTES_NOT_ORIGIN', unscoped_entries: memory.entries.filter(entry => !scopedEntry(entry, scope)).length, memory_path: path.join(directory, 'memory/MEMORY.md') };
 }
 export function recordLearning(root, id, input) {
   const { directory } = resolveAccount(root, id), scope = learningScope(root, id);

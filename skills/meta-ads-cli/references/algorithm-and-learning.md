@@ -120,9 +120,7 @@ the event it should move; do not skip the hypothesis stage.
 
 ### 4b. The Breakdown Effect, evaluation level, and click disambiguation
 
-- **Meta (Breakdown Effect):** Meta's delivery system maximizes total results by
-  optimizing **marginal CPA** (cost of the *next* conversion), not static
-  **average CPA**. A placement, age, gender, or ad slice can show a higher
+- **Third-party interpretation (Breakdown Effect):** observed average CPA is not the cost of the next conversion. A placement, age, gender, or ad slice can show a higher
   average CPA while still protecting aggregate efficiency because the lower-average
   slice has already hit a steeper marginal cost curve.
 - **Evaluate at the level where Meta allocates budget:**
@@ -135,7 +133,7 @@ the event it should move; do not skip the hypothesis stage.
 
 - **Local rule:** **never recommend pausing or cutting a breakdown slice based
   solely on higher average CPA/CPM in a static breakdown table.** Inspect
-  time-series marginal trends and backend unit economics first, and frame any
+  comparable time series (not direct evidence of marginal cost) and backend unit economics first, and frame any
   exclusion as a testable hypothesis.
 - **Click disambiguation:** never report bare "clicks" as landing traffic. Keep
   **Clicks (all)** (`clicks`: likes, comments, shares, profile taps, link clicks),
@@ -163,9 +161,9 @@ label a creative bad solely because the Pixel or conversion history is new**.
 
 ### 4d. Ad Relevance Diagnostics & vendor recommendations boundary
 
-- **Meta (Ad Relevance Diagnostics):** `quality_ranking`,
+- **Third-party diagnostic guidance (verify availability in account):** `quality_ranking`,
   `engagement_rate_ranking`, and `conversion_rate_ranking` are **diagnostic tools
-  only, not auction inputs**, and are unavailable below ~500 impressions. Use them
+  only**; a missing ranking is not evidence of low relevance. Use them
   only alongside funnel metrics to separate creative friction (low quality /
   engagement) from post-click / offer mismatch (low conversion ranking while
   engagement holds).

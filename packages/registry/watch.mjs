@@ -324,7 +324,9 @@ export async function runWatch({ entries, fetchText = fetchOfficialPage, today, 
   const eng = knownMetaEngineering(entries);
   try {
     if (!eng) throw new Error("the registry cites no Engineering at Meta post to compare against");
-    results.push({ platform: "meta", source: "engineering", known: eng, found: await checkMetaEngineering(eng, fetchText, today, new Set([...reviewed, ...entries.flatMap((e) => (e.sources || []).map((s) => s.url))])) });
+    const cited = entries.filter(e => e.platform === "meta").flatMap(e => e.sources.map(s => s.url));
+    const found = await checkMetaEngineering(eng, fetchText, today, new Set([...reviewed, ...cited]));
+    results.push({ platform: "meta", source: "engineering", known: eng, found });
   } catch (err) {
     results.push({ platform: "meta", source: "engineering", known: eng, found: [], error: String(err?.message || err) });
   }

@@ -238,6 +238,9 @@ test("ads engineering posts after the registry produce drafts unless reviewed", 
   const all = (await runWatch({ entries, fetchText: fakeFetch(pages), today: "2026-12-21" })).find((r) => r.source === "engineering");
   // Same-day posts surface; the cited Long Memory post (also 12/04) does not.
   assert.deepEqual(all.found.map((f) => f.url), [ranking, ENG + "12/04/ml-applications/same-day-delivery-update/", fleet]);
+  const unrelated = { platform: "google", sources: [{ url: ranking }] };
+  const independent = await runWatch({ entries: [...entries, unrelated], fetchText: fakeFetch(pages), today: "2026-12-21" });
+  assert.deepEqual(independent.find(r => r.source === "engineering").found, all.found);
   const reviewed = loadReviewed(path.join(ROOT, "knowledge"));
   assert.ok(reviewed.includes(fleet), "the reviewed fleet post must stay suppressed");
   const eng = (await runWatch({ entries, fetchText: fakeFetch(pages), today: "2026-12-21", reviewed })).find((r) => r.source === "engineering");

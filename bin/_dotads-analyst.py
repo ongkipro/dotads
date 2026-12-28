@@ -130,153 +130,180 @@ def breakdown(rows, dimension):
         group.update(roas=revenue / spend if spend else None,
                      zero_revenue_spend=spend if not revenue else Decimal(0))
     return {"by": dimension, "groups": groups,
-            "limit": "Use disjoint rows. Zero recorded revenue is not proof of wasted spend. Breakdown Effect: Meta optimizes marginal CPA, so higher average CPA or lower average ROAS in one slice does not prove excluding it improves overall performance."}
+            "limit": "Use disjoint rows. Zero recorded revenue is not proof of wasted spend. Breakdown Effect: higher average CPA or lower average ROAS in one slice does not prove excluding it improves overall performance."}
+
+
+def creative_window(row, suffix):
+    spend = number(row, f"spend_{suffix}")
+    impressions = number(row, f"impressions_{suffix}", count=True)
+    clicks = number(row, f"clicks_{suffix}", count=True)
+    require(clicks <= impressions, f"clicks_{suffix} exceeds impressions_{suffix}")
+    conversions = number(row, f"conversions_{suffix}", count=True)
+    frequency = number(row, f"frequency_{suffix}")
+    return {"spend": spend, "impressions": impressions, "clicks": clicks,
+            "conversions": conversions, "frequency": frequency,
+            "ctr": Decimal(clicks) / impressions if impressions else None,
+            "cpa": spend / conversions if conversions else None}
+
+
+def concept_diversity(creatives, min_spend, min_impressions, concentration_pct):
+    groups = {}
+    total = sum(c["spend_7d"] for c in creatives)
+    unknown = 0
+    for item in creatives:
+        concept = item["concept_id"]
+        if concept is None:
+            unknown += 1
+            continue
+        group = groups.setdefault(concept, {"concept_id": concept, "creative_count": 0, "spend": 0})
+        group["creative_count"] += 1
+        group["spend"] += item["spend_7d"]
+    ranked = sorted(groups.values(), key=lambda g: (-g["spend"], g["concept_id"]))
+    for group in ranked:
+        group["spend_share_pct"] = group["spend"] / total * 100 if total and not unknown else None
+    eligible = (not unknown and len(ranked) > 2 and ranked[2]["spend"] > 0 and
+                total >= min_spend and sum(c["impressions_7d"] for c in creatives) >= min_impressions)
+    top_two = sum(g["spend"] for g in ranked[:2]) / total * 100 if eligible else None
+    return {"spend_basis": "spend_7d", "unique_concept_count": len(groups),
+            "unknown_concept_creative_count": unknown, "total_spend": total,
+            "top_2_concept_spend_share_pct": top_two,
+            "concentration_warning": top_two > concentration_pct if eligible else None,
+            "concepts": ranked}
 
 
 def fatigue(rows, *, min_spend, min_impressions, ctr_drop_pct, cpa_spike_pct, concentration_pct):
+    for key in ("ad_type", "event", "attribution"):
+        if any(key in row for row in rows):
+            require(len({label(row, key) for row in rows}) == 1, f"Mixed {key}: split the file")
+    click_basis = label(rows[0], "click_basis")
+    require(click_basis in ("link", "outbound"), "Expected click_basis link or outbound")
+    comparison_basis = "nonoverlapping_mature_same_context"
+    min_prior_clicks = 10
+    min_cpa_conversions = 10
     seen_ids = set()
     creatives = []
-    fatigued = []
-    evaluated = 0
-    concept_spend_28 = {}
-    concept_spend_7 = {}
-    concept_creatives = {}
     for row in rows:
+        require(label(row, "comparison_basis") == comparison_basis,
+                f"Expected comparison_basis {comparison_basis} for prior and recent 7d")
+        require(label(row, "click_basis") == click_basis, "Mixed click bases: split the file")
         cid = label(row, "creative_id")
-        require(cid not in seen_ids, f"Duplicate creative_id: {cid}")
+        require(cid not in seen_ids, "Duplicate creative_id")
         seen_ids.add(cid)
-        raw_concept = row.get("concept_id")
-        concept = raw_concept.strip() if isinstance(raw_concept, str) and raw_concept.strip() else cid
-        spend_7d = number(row, "spend_7d")
-        impr_7d = number(row, "impressions_7d", count=True)
-        clicks_7d = number(row, "clicks_7d", count=True)
-        require(clicks_7d <= impr_7d, "clicks_7d exceeds impressions_7d")
-        convs_7d = number(row, "conversions_7d", count=True)
-        freq_7d = number(row, "frequency_7d")
-        spend_28d = number(row, "spend_28d")
-        impr_28d = number(row, "impressions_28d", count=True)
-        clicks_28d = number(row, "clicks_28d", count=True)
-        require(clicks_28d <= impr_28d, "clicks_28d exceeds impressions_28d")
-        convs_28d = number(row, "conversions_28d", count=True)
-        freq_28d = number(row, "frequency_28d")
-
-        concept_spend_28[concept] = concept_spend_28.get(concept, Decimal(0)) + spend_28d
-        concept_spend_7[concept] = concept_spend_7.get(concept, Decimal(0)) + spend_7d
-        concept_creatives.setdefault(concept, []).append(cid)
-
-        ctr_7d = Decimal(clicks_7d) / Decimal(impr_7d) if impr_7d else None
-        ctr_28d = Decimal(clicks_28d) / Decimal(impr_28d) if impr_28d else None
-        ctr_drop = ((ctr_28d - ctr_7d) / ctr_28d) * Decimal(100) if (ctr_7d is not None and ctr_28d) else None
-        cpa_7d = spend_7d / Decimal(convs_7d) if convs_7d else None
-        cpa_28d = spend_28d / Decimal(convs_28d) if convs_28d else None
-        cpa_inc = ((cpa_7d - cpa_28d) / cpa_28d) * Decimal(100) if (cpa_7d is not None and cpa_28d) else None
-        freq_inc = ((freq_7d - freq_28d) / freq_28d) * Decimal(100) if freq_28d else None
-
-        sufficient = spend_7d >= min_spend and impr_7d >= min_impressions
-        if sufficient:
-            evaluated += 1
-        freq_rising = freq_7d > freq_28d
-        ctr_decayed = ctr_drop is not None and ctr_drop >= ctr_drop_pct
-        cpa_spiked = cpa_inc is not None and cpa_inc >= cpa_spike_pct
-        is_fatigued = bool(sufficient and freq_rising and (ctr_decayed or cpa_spiked))
-        signals = []
-        if is_fatigued:
-            signals.append("frequency_rising")
-            if ctr_decayed:
-                signals.append("ctr_decay")
-            if cpa_spiked:
-                signals.append("cpa_spike")
-        item = {
+        raw = row.get("concept_id")
+        concept = raw.strip() if isinstance(raw, str) else ""
+        if concept.casefold() in ("", "unknown", "none", "null", "n/a", "na", "unassigned", "-"):
+            concept = None
+        prior = creative_window(row, "prior_7d")
+        recent = creative_window(row, "7d")
+        sufficient = all(w["spend"] >= min_spend and w["impressions"] >= min_impressions
+                         for w in (prior, recent))
+        comparable = sufficient and all(1 <= w["frequency"] <= w["impressions"] for w in (prior, recent))
+        ctr_ok = comparable and prior["clicks"] >= min_prior_clicks
+        cpa_ok = comparable and min(prior["conversions"], recent["conversions"]) >= min_cpa_conversions
+        # Divide only after cross-multiplying to preserve exact threshold ties.
+        ctr_drop = cpa_inc = None
+        if ctr_ok:
+            ratio = Decimal(recent["clicks"] * prior["impressions"]) / (recent["impressions"] * prior["clicks"])
+            ctr_drop = (1 - ratio) * 100
+        if cpa_ok:
+            ratio = (recent["spend"] * prior["conversions"]) / (recent["conversions"] * prior["spend"])
+            cpa_inc = (ratio - 1) * 100
+        freq_inc = (recent["frequency"] / prior["frequency"] - 1) * 100 if comparable else None
+        rising = comparable and freq_inc > 0
+        decay = ctr_ok and ctr_drop >= ctr_drop_pct
+        spike = cpa_ok and cpa_inc >= cpa_spike_pct
+        signals = [name for name, present in (("frequency_rising", rising), ("ctr_decay", decay),
+                                             ("cpa_spike", spike)) if present]
+        candidate = None
+        if rising and (decay or spike):
+            candidate = True
+        elif (ctr_ok and cpa_ok) or ((ctr_ok or cpa_ok) and not rising):
+            candidate = False
+        creatives.append({
             "creative_id": cid, "concept_id": concept,
-            "spend_7d": spend_7d, "spend_28d": spend_28d,
-            "impressions_7d": impr_7d, "impressions_28d": impr_28d,
-            "frequency_7d": freq_7d, "frequency_28d": freq_28d, "frequency_change_pct": freq_inc,
-            "ctr_7d": ctr_7d, "ctr_28d": ctr_28d, "ctr_drop_pct": ctr_drop,
-            "cpa_7d": cpa_7d, "cpa_28d": cpa_28d, "cpa_increase_pct": cpa_inc,
-            "sufficient_volume": sufficient, "fatigued_candidate": is_fatigued, "signals": signals,
-        }
-        creatives.append(item)
-        if is_fatigued:
-            fatigued.append(item)
-
-    fatigued.sort(key=lambda item: (-item["spend_7d"], item["creative_id"]))
-    use_28 = sum(concept_spend_28.values(), Decimal(0)) > 0
-    spend_map = concept_spend_28 if use_28 else concept_spend_7
-    total_spend = sum(spend_map.values(), Decimal(0))
-    ranked = sorted(spend_map.items(), key=lambda kv: (-kv[1], kv[0]))
-    top_2_share = ((sum((v for _, v in ranked[:2]), Decimal(0)) / total_spend) * Decimal(100)) if total_spend else None
+            **{f"{key}_prior_7d": value for key, value in prior.items()},
+            **{f"{key}_7d": value for key, value in recent.items()},
+            "frequency_change_pct": freq_inc, "ctr_drop_pct": ctr_drop, "cpa_increase_pct": cpa_inc,
+            "sufficient_volume": sufficient, "ctr_evaluable": ctr_ok, "cpa_evaluable": cpa_ok,
+            "zero_conversions_with_spend": recent["spend"] > 0 and recent["conversions"] == 0,
+            "fatigued_candidate": candidate, "signals": signals,
+        })
+    fatigued = sorted((c for c in creatives if c["fatigued_candidate"]),
+                      key=lambda c: (-c["spend_7d"], c["creative_id"]))
     return {
+        "comparison_basis": comparison_basis, "click_basis": click_basis,
         "thresholds": {
             "min_spend": min_spend, "min_impressions": min_impressions,
+            "min_prior_clicks": min_prior_clicks, "min_cpa_conversions_per_window": min_cpa_conversions,
             "ctr_drop_pct": ctr_drop_pct, "cpa_spike_pct": cpa_spike_pct,
             "concentration_pct": concentration_pct,
         },
         "creative_count": len(creatives),
-        "evaluated_count": evaluated,
-        "fatigued_candidate_count": len(fatigued),
-        "fatigued_candidates": fatigued,
+        "evaluated_count": sum(c["fatigued_candidate"] is not None for c in creatives),
+        "fatigued_candidate_count": len(fatigued), "fatigued_candidates": fatigued,
         "creatives": creatives,
-        "concept_diversity": {
-            "spend_basis": "spend_28d" if use_28 else "spend_7d",
-            "unique_concept_count": len(spend_map),
-            "total_spend": total_spend,
-            "top_2_concept_spend_share_pct": top_2_share,
-            "concentration_warning": bool(top_2_share is not None and top_2_share > concentration_pct),
-            "concepts": [
-                {"concept_id": cid, "creative_count": len(concept_creatives[cid]), "spend": sp,
-                 "spend_share_pct": (sp / total_spend) * Decimal(100) if total_spend else None}
-                for cid, sp in ranked
-            ],
-        },
-        "limit": "Heuristic 7d-vs-28d fatigue observation only, not causal proof or a pause directive. Verify cold-start status, learning phase, outbound clicks, and backend settled orders before changing spend.",
+        "concept_diversity": concept_diversity(creatives, min_spend, min_impressions, concentration_pct),
+        "limit": ("Local heuristic, not causal proof or a pause directive. Operator attests comparable prior "
+                  "and recent 7d. Both require spend and impression minimums and frequency from 1 to impressions. "
+                  "Rising frequency must accompany eligible CTR decay or CPA spike. Zero results alone do not "
+                  "imply fatigue. Concentration requires all IDs, recent volume and three funded concepts."),
     }
 
 
-def view_share(row, *, threshold_pct, min_conversions):
-    view = number(row, "conv_1d_view", count=True)
-    click = number(row, "conv_7d_click", count=True)
-    ev = number(row, "conv_1d_ev", count=True) if row.get("conv_1d_ev") not in (None, "") else 0
-    parts = view + click + ev
-    if row.get("total_conversions") not in (None, ""):
-        total = number(row, "total_conversions", count=True)
-        require(total >= parts, "total_conversions is less than conv_1d_view + conv_7d_click + conv_1d_ev")
+def attribution_split(row, basis, *, values=False):
+    prefix = "value" if values else "conv"
+    total_key = "total_value" if values else "total_conversions"
+    keys = [f"{prefix}_{suffix}" for suffix in ("1d_view", "7d_click", "1d_ev")]
+    split = {key: number(row, key, count=not values) if row.get(key) not in (None, "") else None
+             for key in [*keys, total_key]}
+    if values and all(v is None for v in split.values()):
+        return None
+    if not values:
+        require(all(split[k] is not None for k in keys[:2]), "Expected conv_1d_view and conv_7d_click")
+    total = split[total_key]
+    remainder = None
+    if total is not None:
+        require(all(split[k] is None or split[k] <= total for k in keys),
+                f"Component exceeds {total_key}")
+    if basis != "disjoint":
+        coverage = "unverified_split"
+    elif total is None:
+        coverage = "missing_total"
     else:
-        total = parts
-    view_pct = (Decimal(view) / Decimal(total)) * Decimal(100) if total else None
-    click_pct = (Decimal(click) / Decimal(total)) * Decimal(100) if total else None
-    ev_pct = (Decimal(ev) / Decimal(total)) * Decimal(100) if total else None
-    unexplained = total - parts
-
-    value_keys = ("value_1d_view", "value_7d_click", "value_1d_ev", "total_value")
-    value_split = None
-    if any(row.get(k) not in (None, "") for k in value_keys):
-        v_view = number(row, "value_1d_view")
-        v_click = number(row, "value_7d_click")
-        v_ev = number(row, "value_1d_ev") if row.get("value_1d_ev") not in (None, "") else Decimal(0)
-        v_parts = v_view + v_click + v_ev
-        if row.get("total_value") not in (None, ""):
-            v_total = number(row, "total_value")
-            require(v_total >= v_parts, "total_value is less than value_1d_view + value_7d_click + value_1d_ev")
+        known = sum(split[k] for k in keys if split[k] is not None)
+        require(known <= total, f"Disjoint components exceed {total_key}")
+        if any(split[k] is None for k in keys):
+            coverage = "missing_component"
         else:
-            v_total = v_parts
-        value_split = {
-            "total_value": v_total,
-            "value_1d_view": v_view, "value_7d_click": v_click, "value_1d_ev": v_ev,
-            "value_view_share_pct": (v_view / v_total) * Decimal(100) if v_total else None,
-            "value_click_share_pct": (v_click / v_total) * Decimal(100) if v_total else None,
-            "value_ev_share_pct": (v_ev / v_total) * Decimal(100) if v_total else None,
-        }
+            remainder = total - known
+            coverage = "complete" if not remainder else "residual"
+    split["coverage"] = coverage
+    split["unattributed_or_other_value" if values else "unattributed_or_other_conversions"] = remainder
+    for key, name in zip(keys, ("view", "click", "ev")):
+        share_key = ("value_" if values else "") + name + "_share_pct"
+        split[share_key] = Decimal(split[key]) / total * 100 if remainder is not None and total else None
+    return split
 
+
+def view_share(row, *, threshold_pct, min_conversions):
+    basis = row.get("attribution_basis")
+    if basis in (None, ""):
+        basis = "unknown"
+    require(basis in ("disjoint", "overlapping", "unknown"), "Invalid attribution_basis")
+    counts = attribution_split(row, basis)
+    values = attribution_split(row, basis, values=True)
+    total = counts["total_conversions"]
+    sufficient = total is not None and total >= min_conversions
+    eligible = sufficient and counts["coverage"] == "complete"
     return {
         "thresholds": {"threshold_pct": threshold_pct, "min_conversions": min_conversions},
-        "total_conversions": total,
-        "conv_1d_view": view, "conv_7d_click": click, "conv_1d_ev": ev,
-        "unattributed_or_other_conversions": unexplained,
-        "view_share_pct": view_pct, "click_share_pct": click_pct, "ev_share_pct": ev_pct,
-        "sufficient_sample": total >= min_conversions,
-        "view_inflation_warning": bool(total >= min_conversions and view_pct is not None and view_pct >= threshold_pct),
-        **({"value_split": value_split} if value_split is not None else {}),
-        "limit": "Attribution split diagnostic only. High 1d_view share warns of potential view-through inflation over click-driven demand; reconcile with backend settled orders and incrementality tests.",
+        "attribution_basis": basis, **counts,
+        "sufficient_sample": sufficient,
+        "view_inflation_warning": counts["view_share_pct"] >= threshold_pct if eligible else None,
+        **({"value_split": values} if values is not None else {}),
+        "limit": ("Local heuristic only, not evidence of inflation or incremental demand. Shares require "
+                  "operator-confirmed disjoint components and an explicit total. Only complete conversion "
+                  "coverage and sufficient sample permit a warning."),
     }
 
 
@@ -315,6 +342,9 @@ def main():
     require(all(v is None for v in view_flags) or args.analysis == "view-share",
             "View-share threshold flags are valid only for view-share")
     context, rows = load(args.file)
+    # Blended MER is accounting arithmetic only, never an ads learning platform.
+    require(context["platform"] == "meta" or (args.analysis == "mer" and context["platform"] == "blended"),
+            "Expected platform=meta (blended allowed only for MER)")
     if args.analysis == "breakdown":
         result = breakdown(rows, args.by)
     elif args.analysis == "ab-test":
@@ -322,7 +352,7 @@ def main():
     elif args.analysis == "fatigue":
         require(args.min_spend is not None, "--min-spend is required for fatigue (in the file's currency)")
         min_spend = number({"min_spend": args.min_spend}, "min_spend", positive=True)
-        min_impressions = number({"min_impressions": args.min_impressions}, "min_impressions", count=True) if args.min_impressions is not None else 1000
+        min_impressions = number({"min_impressions": args.min_impressions}, "min_impressions", positive=True, count=True) if args.min_impressions is not None else 1000
         ctr_drop = number({"ctr_drop_pct": args.ctr_drop_pct}, "ctr_drop_pct", positive=True) if args.ctr_drop_pct is not None else Decimal("20")
         require(ctr_drop <= 100, "ctr_drop_pct must be in (0, 100]")
         cpa_spike = number({"cpa_spike_pct": args.cpa_spike_pct}, "cpa_spike_pct", positive=True) if args.cpa_spike_pct is not None else Decimal("25")

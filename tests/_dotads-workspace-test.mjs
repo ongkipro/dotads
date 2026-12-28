@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { monitorTick } from '../packages/learning/monitor.mjs';
+import { accountBrief } from '../packages/learning/recall.mjs';
 import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, applyScopedCoverage, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
 
 function fixture(t) {
@@ -177,6 +180,109 @@ test('history feeds scoped idempotent memory and exposes every returned inventor
   assert.match(fs.readFileSync(path.join(report.report_directory, 'QUERY-DETAILS.md'), 'utf8'), /offsite_conversion.fb_pixel_purchase/);
   fs.appendFileSync(path.join(report.report_directory, 'INVENTORY.md'), 'tampered');
   assert.throws(() => renderReport(root, 'act_123', { snapshotId: changed.snapshot_id }), /hash mismatch/);
+});
+
+const packet = { platform: 'meta', market: 'US', currency: 'USD', funnel: 'website',
+  objective: 'OUTCOME_SALES', event: 'PURCHASE', attribution: '7d_click', ad_type: 'catalog', topic: 'meta-demo' };
+
+test('monitor uses latest scoped evidence, not a stale complete fallback or an inferred zero', t => {
+  const { root } = fixture(t);
+  ensureRoot(root);
+  const selection = { root, account: 'act_123', bm: '900' };
+  const tick = (after, now = '2026-11-04T00:00:00Z') => monitorTick(packet, [], [], selection, after, now);
+  saveSnapshot(root, collection());
+  assert.throws(() => tick(), /scope mismatch/);
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, id: '900' }));
+  assert.equal(tick().account.history, 'missing');
+  const { plan, attempts: early } = learnedHistory(root);
+  assert.equal(tick().account.history, 'collected_early');
+  const collect = (minute, empty) => plan.periods.map(period => {
+    const payload = historyCollection(period);
+    payload.source.started_at = `2026-11-03T23:${minute}:00Z`;
+    payload.source.finished_at = `2026-11-03T23:${minute}:10Z`;
+    if (empty) for (const q of payload.insights) q.rows = [];
+    return { period: period.key, snapshot_id: saveSnapshot(root, payload).snapshot_id };
+  });
+  const attempts = collect('01', false);
+  publishHistory(root, selection.account, plan, attempts);
+  const first = tick();
+  assert.equal(first.account.history, 'observed');
+  assert.deepEqual(tick(first.cursor), { status: 'unchanged', platform: 'meta', cursor: first.cursor });
+  assert.equal(tick(first.cursor, '2026-11-04T17:00:00Z').account.history, 'stale');
+  recordFailure(root, selection.account, collection().scope, 'synthetic-private-marker');
+  const failed = tick(first.cursor);
+  assert.equal(failed.account.last_sync, 'failed');
+  assert.ok(failed.checks.includes('check_last_sync'));
+  assert.doesNotMatch(JSON.stringify(failed), /synthetic-private-marker/);
+  const broken = publishHistory(root, selection.account, plan, [{ period: 'yesterday' }, ...attempts.slice(1)]);
+  const next = tick(first.cursor);
+  assert.equal(next.account.history, 'incomplete');
+  assert.ok(next.checks.includes('check_account_coverage'));
+  assert.equal(next.account.periods[0].coverage, 'incomplete');
+  publishHistory(root, selection.account, plan, early);
+  assert.equal(tick().account.history, 'not_synced');
+  const empty = collect('02', true);
+  const last = publishHistory(root, selection.account, plan, empty);
+  assert.equal(tick(next.cursor).account.history, 'no_closed_rows');
+  assert.notEqual(last.revision_id, broken.revision_id);
+  fs.writeFileSync(last.observations_path, '{}');
+  assert.throws(() => tick());
+});
+
+test('account brief pins BM and currency and only closes experiments with a linked outcome', t => {
+  const { root } = fixture(t);
+  ensureRoot(root);
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, id: '900' }));
+  learnedHistory(root);
+  const selection = { root, account: 'act_123', bm: '900' };
+  const readBrief = () => accountBrief(selection, 'USD');
+  assert.throws(() => accountBrief({ ...selection, bm: '901' }, 'USD'));
+  assert.throws(() => accountBrief({ ...selection, account: 'act_456' }, 'USD'));
+  assert.throws(() => accountBrief(selection, 'THB'));
+  const obs = listLearning(root, selection.account).entries[0];
+  const hyp = followup(root, obs, 'hypothesis', { prediction: 'More leads', alternatives: 'Seasonality', falsification: 'No lift' }).entry;
+  const exp = followup(root, hyp, 'experiment', { change: 'Hook', control: 'Existing hook', primary_metric: 'Leads',
+    event_mapping: 'Qualified', decision_threshold: '10%', duration: '2 weeks', rollback: 'Stop', minimum_sample: 100 }).entry;
+  const brief = readBrief();
+  assert.equal(brief.history_windows.length, 4);
+  assert.deepEqual(brief.pending_experiments, [exp.id]);
+  const tick = now => monitorTick(packet, [], [], selection, undefined, now);
+  assert.equal(tick('2026-11-04T00:00:00Z').account.pending[0].state, 'needs_schedule');
+  const scheduled = followup(root, hyp, 'experiment', { ...exp.protocol, evaluation_end: '2026-11-18', lag_days: 2 }).entry;
+  const pending = now => tick(now).account.pending.find(e => e.id === scheduled.id);
+  assert.equal(pending('2026-11-20T16:59:59Z').state, 'waiting');
+  assert.equal(pending('2026-11-20T17:00:00Z').state, 'request_outcome_evidence');
+  const files = () => fs.readdirSync(root, { recursive: true }).sort().map(file => {
+    const target = path.join(root, file);
+    return [file, fs.statSync(target).isFile() ? sha(fs.readFileSync(target)) : null];
+  });
+  const before = files();
+  const run = (bm, command = 'recall') => spawnSync(process.execPath, [path.resolve(import.meta.dirname, '../bin/dotads'),
+    'learn', command, '--root', root, '--bm-id', bm, '--account', selection.account], {
+    encoding: 'utf8', env: { HOME: root }, timeout: 10000,
+    input: JSON.stringify(packet),
+  });
+  const ok = run('900');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(ok.stdout).account, readBrief());
+  const event = run('900', 'monitor');
+  assert.equal(event.status, 0, event.stderr);
+  assert.equal(JSON.parse(event.stdout).account.pending.length, 2);
+  assert.doesNotMatch(event.stdout, /act_123|Hook|Unverified working claim|900--/);
+  const refused = run('901', 'monitor');
+  assert.equal(refused.status, 2);
+  assert.equal(refused.stdout, '');
+  assert.deepEqual(files(), before);
+  const wrong = run('901');
+  assert.equal(wrong.status, 2);
+  assert.equal(wrong.stdout, '');
+  assert.doesNotMatch(wrong.stderr, /act_123|Hook/);
+  assert.doesNotMatch(JSON.stringify(brief), /act_123|Hook|Unverified working claim/);
+  followup(root, exp, 'outcome', { observed_result: 'Unknown', confounders: 'Lag', conclusion: 'Inconclusive' });
+  assert.deepEqual(readBrief().pending_experiments, [scheduled.id]);
+  assert.equal(readBrief().outcome_refs[0].experiment, exp.id);
+  assert.equal(readBrief().experiments_with_outcomes, 1);
+  assert.equal(tick('2026-11-21T00:00:00Z').account.pending.length, 1);
 });
 
 test('learning lifecycle pins evidence, requires falsifiable protocols and exact parent scope without promoting claims', t => {

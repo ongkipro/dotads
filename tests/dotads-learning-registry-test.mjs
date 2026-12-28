@@ -11,11 +11,125 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadChangelogs, evaluateEraFreshness } from "../packages/registry/index.mjs";
+import { loadChangelogs, evaluateEraFreshness, validateChangelogEntry, VALID_PLATFORMS, parseEvidenceJson } from "../packages/registry/index.mjs";
 import { loadExperiments, queryExperiments, validateExperimentRecord } from "../packages/learning/index.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { monitor, monitorTick } from "../packages/learning/monitor.mjs";
+import { recall } from "../packages/learning/recall.mjs";
 const KNOWLEDGE = path.join(ROOT, "knowledge");
+
+const context = { platform: "meta", market: "ID", currency: "IDR", funnel: "cod_landing_page",
+  objective: "OUTCOME_LEADS", event: "Lead", attribution: "7d_click_1d_view",
+  ad_type: "paid-social", topic: "meta-id-leads" };
+
+test("recall keeps exact strata, contrary results and era warnings separate from leads", () => {
+  const seed = validExperiment({ freshness: "CURRENT" });
+  const typed = { ...seed, id: "current", stratum: { ...seed.stratum, ad_type: "paid-social" },
+    outcome: { ...seed.outcome, verdict: "REFUTED" } };
+  const stale = { ...typed, id: "old", freshness: "STALE_RETEST_REQUIRED" };
+  const rows = [typed, seed, stale];
+  const brief = recall(context, rows, []);
+  assert.deepEqual(brief.current.map(r => r.outcome.verdict), ["REFUTED"]);
+  assert.deepEqual(brief.review.map(r => r.reasons), [["UNTYPED"], ["STALE_RETEST_REQUIRED"]]);
+  assert.match(brief.warnings[0], /ERA_SHIFT/);
+  for (const change of [{ market: "TH" }, { currency: "USD" }, { platform: "google", topic: "google-id-leads" },
+    { event: "Purchase" }, { attribution: "1d_click" }, { funnel: "marketplace_cpas_affiliate" },
+    { objective: "OUTCOME_SALES" }, { ad_type: "organic-social" }]) {
+    const other = recall({ ...context, ...change }, [typed], []);
+    assert.equal(other.current.length + other.review.length, 0);
+  }
+});
+
+test("selected notebook context can abstain; no automatic access or majority vote", () => {
+  const match = { id: "a".repeat(16) + "/" + "b".repeat(16), context: context.topic, term: context.ad_type,
+    source: "synthetic", from: [], meaning: "Private example" };
+  const second = { ...match, id: match.id.replaceAll("b", "c"), meaning: "Different example" };
+  const read = (status, ...matches) => recall({ ...context, notebook: { status, matches } }, [], []).notebook;
+  assert.equal(recall(context, [], [], undefined).notebook.status, "not_supplied");
+  assert.equal(read("unknown").status, "unknown");
+  assert.equal(read("matched", match).advisory_text, match.meaning);
+  const ambiguous = read("ambiguous", match, second);
+  assert.equal(ambiguous.review_required, true);
+  assert.equal(ambiguous.advisory_text, null);
+  assert.ok(!JSON.stringify(ambiguous).includes("example"));
+  assert.throws(() => read("matched", match, second));
+  assert.throws(() => read("matched", match, match));
+  assert.throws(() => read("matched", { ...match, context: "other" }));
+  assert.throws(() => read("matched", { ...match, term: "catalog" }));
+  for (const source of ["google", "tiktok-ads", "shopee_ads"]) {
+    assert.throws(() => read("matched", { ...match, source }));
+  }
+  assert.throws(() => read("matched", { ...match, platform: "google" }));
+  const summary = { ...match, source: "summary", from: [second.id] };
+  const advice = read("matched", summary);
+  assert.equal(advice.advisory_text, null);
+  assert.equal(advice.review_required, true);
+  const monitor = monitorTick({ ...context, notebook: { status: "matched", matches: [summary] } }, [], []);
+  assert.ok(monitor.checks.includes("verify_notebook_lineage"));
+  assert.doesNotMatch(JSON.stringify(monitor), /Private example/);
+});
+
+test("monitor revisits changing evidence, suppresses replays and stops on errors", async () => {
+  const events = [], delays = [];
+  const run = options => monitor(options, after => {
+    if (events.length === 3) throw new Error("bad evidence");
+    const packet = events.length < 2 ? context : { ...context, research: [
+      { platform: "meta", origin: "first", claim: "creative", channel: "paper", position: "supports", date: "2024-01-01" },
+      { platform: "meta", origin: "second", claim: "creative", channel: "forum", position: "disputes", date: "2024-01-02" },
+    ] };
+    return monitorTick(packet, [], [], undefined, after);
+  }, event => events.push(event), ms => delays.push(ms));
+  for (const options of [{ runs: "0" }, { runs: "289" }, { after: "bad" }, { "interval-seconds": "1" },
+    { runs: "100", "interval-seconds": "3600" }]) await assert.rejects(run(options));
+  assert.deepEqual(events, []);
+  await assert.rejects(run({ runs: "5" }), /bad evidence/);
+  assert.deepEqual(delays, [300000, 300000, 300000]);
+  assert.deepEqual(events.map(e => e.status), ["changed", "unchanged", "changed"]);
+  assert.ok(events[2].checks.includes("check_conflicting_sources"));
+});
+
+test("monitor CLI emits only safe state and accepts a previous cursor", () => {
+  const input = JSON.stringify(context);
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, "bin/dotads"), "learn", "monitor", ...args],
+    { input, encoding: "utf8", timeout: 10000 });
+  const first = run();
+  assert.equal(first.status, 0, first.stderr);
+  const event = JSON.parse(first.stdout);
+  assert.equal(event.mode, "review_only");
+  assert.equal(event.account, null);
+  assert.deepEqual(JSON.parse(run("--after", event.cursor).stdout), { status: "unchanged", platform: "meta", cursor: event.cursor });
+  for (const args of [["--runs", "1", "--runs", "1"], ["--after", "private-marker"], ["--account", "act_123"]]) {
+    const bad = run(...args);
+    assert.equal(bad.status, 2);
+    assert.equal(bad.stdout, "");
+    assert.doesNotMatch(bad.stderr, /private-marker/);
+  }
+});
+
+test("offline recall CLI accepts only bounded local context; no secret reflection or fallback", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dotads-recall-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = (input, ...args) => spawnSync(process.execPath, [path.join(ROOT, "bin/dotads"), "learn", "recall", ...args],
+    { input, cwd: dir, env: { HOME: dir }, encoding: "utf8", timeout: 10000 });
+  const good = run(JSON.stringify({ ...context, market: "TH", currency: "THB", research: [
+    { platform: "meta", origin: "post-a", claim: "offer-change", date: "2024-01-01", channel: "forum", position: "unclear" }] }));
+  assert.equal(good.status, 0, good.stderr);
+  const brief = JSON.parse(good.stdout);
+  assert.equal(brief.account, null);
+  assert.equal(brief.research[0].origins.length, 1);
+  assert.ok(brief.platform_changes.every(c => c.id.startsWith("meta-")));
+  assert.ok(brief.platform_changes.length);
+  for (const input of ["private-marker", '{"platform":"google",' + JSON.stringify(context).slice(1), " ".repeat(65536) + JSON.stringify(context),
+    ...[{ platform: "unsupported" }, { market: "" }, { research: [{}] }, { extra: "private-marker" }].map(o => JSON.stringify({ ...context, ...o }))]) {
+    const bad = run(input);
+    assert.equal(bad.status, 2);
+    assert.equal(bad.stdout, "");
+    assert.doesNotMatch(bad.stderr, /private-marker/);
+  }
+  assert.equal(run(JSON.stringify(context), "--account", "act_123").status, 2);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
 
 function validExperiment(overrides = {}) {
   return {
@@ -55,6 +169,152 @@ function validExperiment(overrides = {}) {
     ...overrides,
   };
 }
+
+test("each platform sees only its own era, experiment, advice, research and cursor", () => {
+  const platforms = [...VALID_PLATFORMS];
+  const changes = platforms.map(platform => ({
+    platform, id: platform + "-test", era_tag: platform + ":test", effective_date: "2026-12-01",
+    category: "algorithm", summary: platform + " synthetic change",
+    invalidation_scope: { applies_to_before: "2026-12-01", downgrade_status: "WATCH_ERA_SHIFT" },
+  }));
+  const records = platforms.map(platform => validExperiment({ platform, algorithm_era: platform + ":test",
+    id: "exp-" + platform + "-fixture", stratum: { ...validExperiment().stratum, ad_type: context.ad_type },
+    freshness: "CURRENT" }));
+  const cursors = new Set();
+  for (const platform of platforms) {
+    const topic = platform + "-id-leads";
+    const research = [{ platform, origin: "studio", claim: "format", channel: "forum", date: "2024-01-01", position: "supports" }];
+    const notebook = { status: "matched", matches: [{ id: "a".repeat(16) + "/" + "b".repeat(16),
+      context: topic, source: "synthetic", from: [], term: context.ad_type, meaning: platform + " example" }] };
+    const packet = { ...context, platform, topic, notebook, research };
+    const brief = recall(packet, records, changes);
+    assert.deepEqual(brief.current.map(r => r.platform), [platform]);
+    assert.deepEqual(brief.platform_changes.map(c => c.id), [platform + "-test"]);
+    assert.equal(brief.notebook.advisory_text, platform + " example");
+    const first = monitorTick(packet, records, changes);
+    assert.equal(first.platform, platform);
+    cursors.add(first.cursor);
+    const own = records.find(r => r.platform === platform);
+    assert.deepEqual(validateExperimentRecord(own, "fixture", changes), []);
+    assert.deepEqual(evaluateEraFreshness(own, changes).triggers.map(t => t.changelog_id), [platform + "-test"]);
+    const foreign = changes.filter(c => c.platform !== platform);
+    assert.equal(evaluateEraFreshness(own, foreign).freshness, "CURRENT");
+    assert.equal(monitorTick(packet, [own], changes.filter(c => c.platform === platform), undefined, first.cursor).status, "unchanged");
+    if (platform !== "meta") {
+      assert.throws(() => recall(packet, records, changes, {}), /Meta context/);
+      assert.throws(() => monitorTick(packet, records, changes, {}), /Meta only/);
+    }
+    for (const other of foreign) {
+      assert.throws(() => recall({ ...packet, topic: other.platform + "-id-leads", notebook: undefined }, records, changes), /Topic/);
+      assert.throws(() => recall({ ...packet, research: [{ ...research[0], platform: other.platform }] }, records, changes), /platform/);
+      assert.throws(() => recall({ ...packet, notebook: { ...notebook, matches: [
+        { ...notebook.matches[0], context: other.platform + "-id-leads" }] } }, records, changes), /notebook/);
+      assert.ok(validateExperimentRecord({ ...own, algorithm_era: other.era_tag }).some(e => e.includes("algorithm_era")));
+    }
+  }
+  assert.equal(cursors.size, platforms.length);
+  assert.throws(() => queryExperiments(records), /platform/);
+});
+
+test("evidence parsing refuses duplicate platform keys even in nested or escaped forms", () => {
+  const good = { nested: [{ platform: "meta", title: 'Title: "platform": \\ and : punctuation' }, { platform: "google" }] };
+  assert.deepEqual(parseEvidenceJson(JSON.stringify(good)), good);
+  assert.throws(() => parseEvidenceJson('{"platform":"meta","platform":"google"}'), /Duplicate/);
+  assert.throws(() => parseEvidenceJson('{"nested":[{"platform":"meta","plat\\u0066orm":"google"}]}'), /Duplicate/);
+});
+
+test("algorithm sources must include a native primary publisher; bad dates and scope typos fail closed", () => {
+  const { entries } = loadChangelogs(KNOWLEDGE);
+  const google = entries.find(c => c.platform === "google");
+  const meta = entries.find(c => c.platform === "meta" && c.invalidation_scope);
+  const source = google.sources[0];
+  const invalid = [
+    { sources: meta.sources }, { sources: [source, ...meta.sources] },
+    { sources: [{ ...source, type: "secondary_press" }] },
+    { sources: [{ ...source, platform: "tiktok" }] },
+    { sources: [{ ...source, date: "2026-02-29" }] },
+    { effective_date: "2026-02-31" }, { last_verified: "2026-13-01" },
+    ...["https://developers.google.com.example.org/ads/release", "https://developers.google.com@www.facebook.com/business/",
+      "https://developer.example.org/google-ads/test", "https://developers.google.com/maps/docs",
+      "https://developers.google.com:8080/ads/docs", "https://[bad"].map(url => ({ sources: [{ ...source, url }] })),
+  ];
+  for (const patch of invalid) assert.ok(validateChangelogEntry({ ...google, ...patch }).length > 0);
+  for (const patch of [{ platform: "google" }, { applies_to_before: "2025-02-29" },
+    { applies_to_objectives: "SALES" }, { applies_to_objective: ["SALES"] }, { applies_to_truth_basis: ["platfrm_attributed"] }, { applies_to_funnels: [] }]) {
+    assert.ok(validateChangelogEntry({ ...meta, invalidation_scope: { ...meta.invalidation_scope, ...patch } }).length);
+  }
+  for (const patch of [{ period_month: "2026-99" }, { period_start: "2026-11-31" },
+    { design: { ...validExperiment().design, platform: "google" } },
+    { outcome: { ...validExperiment().outcome, confounders: [" "] } }]) {
+    assert.ok(validateExperimentRecord(validExperiment(patch)).length);
+  }
+  assert.deepEqual(validateExperimentRecord(validExperiment({ period_month: "2024-02", period_end: "2024-02-29" })), []);
+});
+
+test("vendor and E0 claims remain visible without becoming exact evidence; provenance changes wake the monitor", () => {
+  const { entries } = loadChangelogs(KNOWLEDGE);
+  const native = entries.find(c => c.platform === "meta");
+  const typed = validExperiment({ freshness: "CURRENT", stratum: { ...validExperiment().stratum, ad_type: context.ad_type } });
+  const rows = [{ ...typed, evidence_tier: "E0" }, { ...typed, id: "exp-meta-other", truth_basis: "vendor_claim" }];
+  const brief = recall(context, rows, [native]);
+  assert.deepEqual(brief.current, []);
+  assert.deepEqual(brief.review.map(r => r.reasons), [["VENDOR_CLAIM"], ["E0"]]);
+  assert.deepEqual(brief.platform_changes[0].sources, native.sources);
+  const first = monitorTick(context, rows, [native]);
+  assert.equal(first.exact, 0);
+  assert.equal(first.related, 2);
+  assert.ok(first.checks.includes("no_exact_precedent"));
+  const reordered = Object.fromEntries(Object.entries(context).reverse());
+  assert.equal(monitorTick(reordered, rows, [native], undefined, first.cursor).status, "unchanged");
+  const updated = { ...native, sources: native.sources.map(s => ({ ...s, title: "Corrected citation" })) };
+  const next = monitorTick(context, rows, [updated], undefined, first.cursor);
+  assert.equal(next.status, "changed");
+  assert.doesNotMatch(JSON.stringify(next), /Corrected citation|https:/);
+});
+
+test("registry rejects foreign tags, mismatched IDs and unregistered eras; loaders skip unrelated files", t => {
+  const { entries } = loadChangelogs(KNOWLEDGE);
+  const google = entries.find(c => c.platform === "google");
+  assert.ok(validateChangelogEntry({ ...google, era_tag: "meta:test" }).some(e => e.includes("era_tag")));
+  assert.ok(validateChangelogEntry({ ...google, id: "meta-test" }).some(e => e.includes("id must match")));
+  assert.ok(validateExperimentRecord(validExperiment({ id: "exp-google-wrong" })).some(e => e.includes("id must match")));
+  assert.ok(validateExperimentRecord(validExperiment({ algorithm_era: "meta:unreviewed" }), "test", entries)
+    .some(e => e.includes("not registered")));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "isolated-knowledge-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  for (const area of ["algorithms", "experiments"]) {
+    fs.mkdirSync(path.join(root, area, "meta"), { recursive: true });
+    fs.writeFileSync(path.join(root, area, "meta", "broken.json"), "{");
+  }
+  assert.equal(loadChangelogs(root, "google").errors.length, 0);
+  assert.equal(loadExperiments(root, [], "google").errors.length, 0);
+  assert.equal(loadChangelogs(root, "meta").errors.length, 1);
+  assert.equal(loadExperiments(root, [], "meta").errors.length, 1);
+});
+
+test("CLI requires one platform and never borrows Meta defaults for empty platforms", () => {
+  const run = (...args) => spawnSync(process.execPath, [path.join(ROOT, "bin/dotads"), ...args, "--json"],
+    { encoding: "utf8", timeout: 10000 });
+  for (const cmd of [["changelog", "list"], ["learn", "query"]]) {
+    for (const args of [[], ["--platform", "other"], ["--platform", "meta", "--platform", "google"], ["--platform", "meta", "tiktok"]]) {
+      const bad = run(...cmd, ...args);
+      assert.equal(bad.status, 2);
+      assert.equal(bad.stdout, "");
+    }
+    for (const platform of VALID_PLATFORMS) {
+      const ok = run(...cmd, "--platform", platform);
+      assert.equal(ok.status, 0, ok.stderr);
+      const body = JSON.parse(ok.stdout);
+      const items = cmd[0] === "learn" ? body.records : body;
+      assert.ok(items.every(item => item.platform === platform));
+      if (platform === "meta") assert.ok(items.length);
+      if (cmd[0] === "learn") assert.equal(body.platform, platform);
+      const all = loadChangelogs(KNOWLEDGE).entries;
+      const corpus = cmd[0] === "learn" ? loadExperiments(KNOWLEDGE, all).records : all;
+      assert.deepEqual(items.map(item => item.id).sort(), corpus.filter(item => item.platform === platform).map(item => item.id).sort());
+    }
+  }
+});
 
 test("seeded knowledge/algorithms and knowledge/experiments validate cleanly", () => {
   const cl = loadChangelogs(KNOWLEDGE);

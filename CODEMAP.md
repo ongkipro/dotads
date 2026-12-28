@@ -23,13 +23,13 @@ tests/*
 
 | Coverage pattern | Members |
 |---|---|
-| `*` | 13 |
+| `*` | 16 |
 | `bin/*` | 9 |
-| `packages/*/*` | 3 |
+| `packages/*/*` | 6 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
 | `knowledge/experiments/*` | 1 |
-| `tests/*` | 8 |
+| `tests/*` | 9 |
 | `.github/workflows/*` | 2 |
 
 <!-- codemap:inventory:end -->
@@ -39,7 +39,7 @@ tests/*
 - [Offline analyst MER, ab-test, breakdown, cohort, fatigue and view-share](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
-- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
+- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/recall/monitor/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
 - [BM workspace isolation](bin/_dotads-workspace.mjs): local account workspace selection and persistence.
@@ -49,7 +49,16 @@ tests/*
 - [Experiment learning and survivorship bias](packages/learning/index.mjs): de-identification, strata and outcome checks.
 - [Changelog watch](packages/registry/watch.mjs): online version, Meta out-of-cycle and ads Engineering at Meta discovery ([reviewed exclusions](knowledge/watch-reviewed.json)); test parsers offline, do not run the watcher to validate a map.
 
+- [Learning monitor](packages/learning/monitor.mjs): local change cursor, coverage checks and lagged review queue.
+- [Hybrid recall](packages/learning/recall.mjs): exact strata, notebook advice, account-wide pending experiments.
+- [Research grouping](packages/research/index.mjs): origin aliases and conflicting citations, no source fetch.
+- [Research tests](tests/research-test.mjs): input and duplicate-origin checks.
+
 ## Contracts
+
+- [PRD.md](PRD.md): global learning requirements and offline acceptance criteria.
+- [PLAN.md](PLAN.md): recall interface, boundaries and parallel lane ownership.
+- [RESEARCH.md](RESEARCH.md): source limitations and diagnostic counterexamples.
 
 - [README.md](README.md): companion integration and local checks.
 - [STATUS.md](STATUS.md): current handoff, not release evidence.
