@@ -1,6 +1,8 @@
 // Local, synchronous reporting storage. No provider calls or credentials belong here.
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
@@ -152,6 +154,222 @@ function withLock(directory, name, run) {
 
 const GUIDE = `# DotAds Meta reporting workspace\n\nPrivate local account records. Select accounts by verified act_<id>, never by name.\n\n- accounts.json maps each account to a stable directory; remote renames only update display metadata.\n- ACCOUNT.md links to saved snapshots and reports. NOTES.md belongs to the operator.\n- data/snapshots contains immutable provider observations, scoped queries and coverage.\n- sync.json records attempts and complete successes separately for each scope. Partial refreshes retain the previous complete report.\n- reports contains immutable Markdown/CSV revisions with saved input hashes. Names and creative text are untrusted source data. Import long entity IDs into spreadsheets as text.\n- media/index.json records selected local imports and remote references. Copy is the default; moving requires explicit selection and leaves a recovery journal.\n- web/index.json contains destination references only; no page or remote media is fetched automatically.\n\nA complete sync covers its declared queries, not lifetime history. Imported collections preserve declared provenance and do not establish an authenticated read on this device. Missing metrics and costs remain unknown. Platform ROAS is not realized profit. No deployment state, brand defaults, credentials, Git repository or live ad changes are created by reporting.\n`;
 
+// The override names the Meta base, never a BM or the cross-platform parent.
+function ownedDirectory(target) {
+  noLinks(target, true);
+  const st = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (st && (!st.isDirectory() || st.uid !== process.getuid())) fail('expected an owned workspace directory');
+  return st;
+}
+
+const receipt = '.dotads-migration-v1.json';
+const migrationLock = '.meta-migration.lock';
+
+export function metaLocation() {
+  const override = process.env.DOTADS_WORKSPACE_ROOT?.trim();
+  if (override) {
+    const root = path.resolve(override);
+    ownedDirectory(root);
+    return { mode: 'override', root };
+  }
+  const parent = path.join(os.homedir(), 'dotads'), root = path.join(parent, 'meta');
+  const legacy = path.join(os.homedir(), 'Documents', 'dotads-meta-report');
+  const legacyStat = fs.lstatSync(legacy, { throwIfNoEntry: false });
+  if (legacyStat && !legacyStat.isDirectory()) fail('legacy workspace must be a real directory');
+  const hasLegacy = legacyStat && fs.readdirSync(legacy).some(name => !['.pi', '.DS_Store'].includes(name));
+  const previous = hasLegacy && ownedDirectory(legacy);
+  const parentStat = ownedDirectory(parent);
+  if (parentStat && fs.lstatSync(path.join(parent, '.git'), { throwIfNoEntry: false })) {
+    if (hasLegacy) return { mode: 'legacy', root: legacy };
+    fail('workspace parent is a code checkout');
+  }
+  if (parentStat && fs.lstatSync(path.join(parent, migrationLock), { throwIfNoEntry: false }))
+    fail('migration lock present; check its PID and reconcile private staging before retrying');
+  const current = ownedDirectory(root);
+  if (current && fs.lstatSync(path.join(root, '.git'), { throwIfNoEntry: false }))
+    fail('Meta data root is a code checkout');
+  if (hasLegacy) {
+    if (!current) return { mode: 'legacy', root: legacy, destination: root };
+    const marker = path.join(root, receipt);
+    const saved = fs.existsSync(marker) && readJson(marker);
+    if (saved?.source !== legacy || saved.version !== VERSION || saved.destination !== root ||
+        saved.sourceInode !== previous.ino || saved.targetInode !== current.ino)
+      fail('both Meta roots exist; reconcile explicitly, never merge automatically');
+  }
+  return { mode: current ? 'current' : 'fresh', root };
+}
+
+export function metaWorkspaceStatus(install = false) {
+  const location = metaLocation();
+  const directories = ['current', 'fresh'].includes(location.mode) ?
+    [path.dirname(location.root), location.root] : [location.root];
+  for (const directory of directories) {
+    if (install) mkdir(directory);
+    // Inspect once more after creation; never assume mkdir or chmod succeeded.
+    const st = ownedDirectory(directory);
+    if (st && (st.mode & 0o7777) !== 0o700) fail('private workspace directories require 0700');
+  }
+  return install ? metaLocation() : location;
+}
+
+// Scan metadata only in a preview. Never dereference a link during copy.
+// Derived package trees may contain relative links; they must stay inside their own BM.
+function inventory(base) {
+  const items = new Map();
+  function visit(dir, boundary) {
+    for (const name of fs.readdirSync(dir).sort()) {
+      if (dir === base && name === '.pi') continue;
+      if (['.business.lock', '.registry.lock', '.account.lock', '.assets.lock', '.dotads-meta.lock', receipt].includes(name))
+        fail('workspace lock or reserved marker; reconcile before copying');
+      const file = path.join(dir, name), key = path.relative(base, file);
+      const st = fs.lstatSync(file);
+      if (st.uid !== process.getuid()) fail('foreign-owned item in workspace');
+      const item = { mode: st.mode & 0o777, size: st.size, mtime: st.mtimeMs, inode: st.ino, device: st.dev };
+      if (st.isDirectory()) {
+        items.set(key, { ...item, kind: 'directory' });
+        visit(file, boundary ?? file);
+      } else if (st.isFile()) {
+        items.set(key, { ...item, kind: 'file' });
+      } else if (st.isSymbolicLink()) {
+        const link = fs.readlinkSync(file);
+        if (!boundary || path.isAbsolute(link) ||
+            !path.resolve(dir, link).startsWith(boundary + path.sep) ||
+            !fs.realpathSync(file).startsWith(boundary + path.sep)) fail('link outside its workspace');
+        items.set(key, { ...item, kind: 'link', link });
+      } else fail('unsupported special file in workspace');
+    }
+  }
+  visit(base);
+  return items;
+}
+
+function fingerprint(file, flush = false) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    if (flush) fs.fsyncSync(fd);
+    const digest = createHash('sha256'), buffer = Buffer.allocUnsafe(1024 * 1024);
+    let length;
+    while ((length = fs.readSync(fd, buffer, 0, buffer.length, null))) digest.update(buffer.subarray(0, length));
+    return digest.digest('hex');
+  } finally { fs.closeSync(fd); }
+}
+
+// Directory names are display labels only. Discover saved BMs by bm.json identity.
+export function businessFolder({ name, id }) {
+  numericId(id, 'BM');
+  const label = String(name || 'Business').normalize('NFKC')
+    .replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ')
+    .replace(/^[. ]+|[. ]+$/g, '');
+  const display = Array.from(label).slice(0, 50).join('').trim() || 'Business';
+  return `${display} (${id})`;
+}
+
+export function withBusinessLock(base, run) {
+  return withLock(base, '.business.lock', run);
+}
+
+export function saveBusinessName(directory, profile, identitySource) {
+  const file = contained(directory, 'bm.json');
+  const saved = readJson(file);
+  if (saved.schema_version !== VERSION || saved.id !== profile.id || saved.key !== profile.key ||
+      saved.token_env !== profile.token_env) fail('BM binding changed during name sync');
+  atomic(file, { ...saved, name: profile.name, identity_source: identitySource,
+    name_source: 'META_GRAPH', name_synced_at: new Date().toISOString() });
+}
+
+export function businessIdSuffix(name) {
+  return /--bm_(\d+)$/.exec(name) ?? / \((\d+)\)$/.exec(name);
+}
+
+function checkAccountDirectory(item) {
+  const leaf = path.basename(item.directory);
+  const match = /\((act_\d+)\)$/.exec(leaf) ?? /^(act_\d+)(?:--|$)/.exec(leaf);
+  if (match && match[1] !== item.id) fail('account directory identity mismatch');
+}
+
+function prepareBusinesses(root, rename = false) {
+  const ids = new Set();
+  let accounts = 0;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === '.pi') continue;
+    const name = entry.name;
+    const match = businessIdSuffix(name);
+    if (!match) fail('unrecognized or flat workspace; reconcile before migration');
+    const dir = contained(root, name);
+    const bm = readJson(contained(dir, 'bm.json'));
+    if (bm.schema_version !== VERSION || bm.id !== match[1] || ids.has(bm.id)) fail('BM identity mismatch');
+    ids.add(bm.id);
+    const target = contained(root, businessFolder(bm));
+    if (target !== dir) {
+      if (fs.existsSync(target)) fail('BM folder collision');
+      if (rename) fs.renameSync(dir, target);
+    }
+    const registered = registry(rename ? target : dir).accounts;
+    for (const account of Object.values(registered)) {
+      checkAccountDirectory(account);
+      accounts++;
+    }
+  }
+  if (!ids.size) fail('no registered BM workspace to migrate');
+  return { businesses: ids.size, accounts };
+}
+
+export function migrateMeta(apply) {
+  const { mode, root, destination } = metaLocation();
+  if (mode !== 'legacy' || !destination) fail('migration requires a legacy workspace, no override, checkout or destination');
+  const sourceRoot = ownedDirectory(root);
+  if ((sourceRoot.mode & 0o7777) !== 0o700) fail('legacy workspace must be private before migration');
+  const plan = inventory(root);
+  const expected = prepareBusinesses(root);
+  const files = [...plan.values()].filter(item => item.kind === 'file');
+  const stats = { files: files.length, bytes: files.reduce((sum, file) => sum + file.size, 0),
+    links: [...plan.values()].filter(item => item.kind === 'link').length };
+  if (!apply) return { ...stats, ...expected, mode: 'preview', destination };
+  const parent = path.dirname(destination);
+  mkdir(parent);
+  return withLock(parent, migrationLock, () => {
+    if (ownedDirectory(destination)) fail('migration destination exists');
+    const stage = fs.mkdtempSync(path.join(parent, '.meta-staging-'));
+    const stagedRoot = ownedDirectory(stage);
+    // Each staged file has a new inode. Do not carry external hard links across roots.
+    for (const [key, item] of plan) {
+      const source = path.join(root, key), target = path.join(stage, key);
+      if (item.kind === 'directory') fs.mkdirSync(target, { mode: 0o700 });
+      else if (item.kind === 'link') fs.symlinkSync(item.link, target);
+      else {
+        noLinks(source);
+        fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+        fs.chmodSync(target, item.mode & 0o700);
+        if (fingerprint(source) !== fingerprint(target, true)) fail('file verification failed');
+      }
+    }
+    const copied = inventory(stage);
+    if (copied.size !== plan.size) fail('workspace inventory mismatch');
+    for (const [key, item] of plan) {
+      const saved = copied.get(key);
+      if (saved?.kind !== item.kind || saved.link !== item.link ||
+          (item.kind === 'file' && saved.size !== item.size)) fail('workspace item mismatch');
+    }
+    for (const [key, item] of [...copied].reverse()) {
+      if (item.kind === 'directory') syncDir(path.join(stage, key));
+    }
+    const counts = prepareBusinesses(stage, true);
+    if (!isDeepStrictEqual(counts, expected)) fail('staged identity counts changed');
+    // Revalidate link containment after renaming the top-level BM directories.
+    inventory(stage);
+    if (!isDeepStrictEqual(plan, inventory(root))) fail('source changed; staging left private for review');
+    const previous = ownedDirectory(root);
+    if (previous.dev !== sourceRoot.dev || previous.ino !== sourceRoot.ino) fail('source root changed');
+    writeNew(path.join(stage, receipt), json({ version: VERSION, source: root, destination,
+      sourceInode: previous.ino, targetInode: stagedRoot.ino, ...stats, ...counts }));
+    syncDir(stage);
+    if (ownedDirectory(destination)) fail('migration destination appeared during verification');
+    fs.renameSync(stage, destination);
+    syncDir(parent);
+    return { mode: 'migrated', destination, ...stats, ...counts };
+  });
+}
+
 export function ensureRoot(root) {
   if (typeof root !== 'string' || !root.trim()) fail('workspace root is required');
   root = noLinks(root, true);
@@ -166,7 +384,7 @@ export function ensureRoot(root) {
   });
   return root;
 }
-function registry(root) {
+function registry(root, selectedId) {
   noLinks(root);
   const value = readJson(path.join(root, 'accounts.json'));
   if (!object(value) || value.schema_version !== VERSION || !object(value.accounts)) fail('unsupported or malformed account registry');
@@ -177,6 +395,7 @@ function registry(root) {
     const dir = contained(root, entry.directory);
     if (dirs.has(dir)) fail('duplicate registry directory mapping');
     dirs.add(dir);
+    if (selectedId !== undefined && selectedId !== id) continue;
     const saved = readJson(path.join(dir, 'account.json'));
     if (saved.id !== id || saved.account_id !== id.slice(4)) fail('saved account identity mismatch');
   }
@@ -231,7 +450,52 @@ export function ensureBMAssets(root) {
   if (bm.schema_version !== VERSION || !DIGITS.test(bm.id)) fail('shared assets require a BM workspace');
   for (const relative of ['assets', 'assets/images', 'assets/videos', 'assets/temporary', 'assets/temporary/images', 'assets/temporary/videos']) mkdir(contained(root, relative));
   const guide = contained(root, 'assets/ASSETS.md');
-  if (!fs.existsSync(guide)) writeNew(guide, '# Shared BM assets\n\nImages and videos are content-addressed copies, reusable by all accounts in this BM. Importing does not upload to Meta or prove a creative association.\n\n`temporary/` is opt-in scratch storage. Nothing is automatically deleted. Preserve campaign source files; do not point durable manifests at temporary copies. Move operations into temporary storage are prohibited.\n');
+  if (!fs.existsSync(guide)) {
+    try { writeNew(guide, '# Shared BM assets\n\nImages and videos are content-addressed copies, reusable by all accounts in this BM. Importing does not upload to Meta or prove a creative association.\n\n`temporary/` is opt-in scratch storage. Nothing is automatically deleted. Preserve campaign source files; do not point durable manifests at temporary copies. Move operations into temporary storage are prohibited.\n'); }
+    catch (error) {
+      if (error.code !== 'EEXIST' || !fs.lstatSync(guide).isFile()) throw error;
+    }
+  }
+}
+
+// AdsMap is a projection of local identity records, never a second registry.
+export function adsMap(bm, account) {
+  if (bm !== undefined && !/^(?:[a-z][a-z0-9_]*|[1-9][0-9]*)$/i.test(bm))
+    fail('select --bm by key or numeric ID');
+  if (account !== undefined) {
+    if (!bm) fail('--account requires --bm');
+    accountId(account);
+  }
+  const { root, mode } = metaWorkspaceStatus();
+  const businesses = [], keys = new Set(), ids = new Set();
+  for (const entry of fs.existsSync(root) ? fs.readdirSync(root, { withFileTypes: true }) : []) {
+    if (!entry.isDirectory() || entry.name === '.pi') continue;
+    const directory = contained(root, entry.name);
+    const file = contained(directory, 'bm.json');
+    if (!fs.existsSync(file)) continue;
+    const { schema_version, id, key, name } = readJson(file);
+    if (schema_version !== VERSION || typeof id !== 'string' || !/^[1-9][0-9]*$/.test(id) ||
+        typeof key !== 'string' || !/^[A-Z][A-Z0-9_]*$/.test(key) || typeof name !== 'string' ||
+        !name.trim() || keys.has(key) || ids.has(id)) fail('ambiguous or invalid BM registry');
+    keys.add(key); ids.add(id);
+    if (bm && bm !== id && bm.toUpperCase() !== key) continue;
+    const row = { id, key, name };
+    if (bm) {
+      const suffix = businessIdSuffix(entry.name);
+      if (suffix && suffix[1] !== id) fail('BM folder identity mismatch');
+      const selected = account === undefined ? null : registry(directory, account).accounts[account];
+      if (account !== undefined && !selected) fail('account not registered under this BM');
+      const accounts = selected ? [selected] : listLocalAccounts(directory);
+      row.accounts = accounts.map(item => {
+        checkAccountDirectory(item);
+        return { id: item.id, name: typeof item.name === 'string' ? item.name : null,
+          ...(account ? { directory: contained(directory, item.directory) } : {}) };
+      });
+    }
+    businesses.push(row);
+  }
+  if (bm && businesses.length !== 1) fail('BM not registered');
+  return { platform: 'meta', source: 'LOCAL_REGISTRY', mode, businesses: businesses.sort((a,b) => a.key.localeCompare(b.key)) };
 }
 
 export function listLocalAccounts(root) {
@@ -278,7 +542,7 @@ export function registerExisting(root, accountMetadata, selectedDirectory) {
   });
 }
 
-function normalizeQuery(query, account) {
+export function normalizeQuery(query, account) {
   const normalized = {
     definition_version: VERSION, account_id: account.id, timezone: account.timezone_name ?? null,
     since: query.since, until: query.until, level: query.level,
@@ -721,6 +985,59 @@ function readSnapshot(directory, id) {
   return { manifest, value, location };
 }
 
+// Index pointers only, not every revision stored on disk.
+export function mapRevisions(directory) {
+  const sync = state(directory);
+  const rows = [];
+  for (const [key, scope] of Object.entries(sync.scopes)) {
+    const latest = scope.latest_attempt;
+    for (const item of new Set([latest, scope.last_complete_success])) {
+      if (!item?.snapshot_id || (item !== latest && item.snapshot_id === latest?.snapshot_id)) continue;
+      if (!/^s_\d{14,17}_[a-f0-9]{20}$/.test(item.snapshot_id) ||
+          !['complete', 'partial', 'failed'].includes(item.status) || !Number.isFinite(Date.parse(item.finished_at))) fail('bad snapshot pointer');
+      rows.push({ snapshot: item.snapshot_id, status: item.status, finished_at: item.finished_at,
+        since: date(item.since, 'since'), until: date(item.until, 'until'),
+        selected_scope: key === sync.last_scope_key, latest_in_scope: item === latest });
+    }
+  }
+  return rows.sort((a, b) => Date.parse(b.finished_at) - Date.parse(a.finished_at) || a.snapshot.localeCompare(b.snapshot));
+}
+
+// Select exactly one account snapshot. Never merge scopes or silently use a different period.
+export function mapSnapshot(directory, id, snapshotId) {
+  const { value, ...info } = selectSnapshot(directory, id, snapshotId);
+  return value ? { ...info, resources: value.resources } : info;
+}
+
+export function intelligenceAccount(directory, id) {
+  const account = readJson(contained(directory, 'account.json'));
+  if (account.id !== id || account.account_id !== id.slice(4)) fail('invalid account identity');
+  return account;
+}
+
+export function selectSnapshot(directory, id, snapshotId) {
+  const sync = state(directory);
+  const scope = sync.scopes[sync.last_scope_key];
+  const last = sync.unmatched_latest_attempt ?? scope?.latest_attempt;
+  const current = sync.unmatched_latest_attempt ? null : scope?.last_complete_success;
+  const selected = snapshotId ?? current?.snapshot_id;
+  const attempt = ['complete', 'failed', 'partial', 'unavailable'].includes(last?.status) ? last.status : 'unknown';
+  if (!selected) return { selection: 'unavailable', latest_attempt: attempt };
+  const { manifest, value } = readSnapshot(directory, selected);
+  if (manifest.account_id !== id || value.account.id !== id) fail('AdsMap account mismatch');
+  if (!snapshotId && (manifest.scope_key !== sync.last_scope_key || manifest.status !== 'complete' ||
+      manifest.snapshot_hash !== current.snapshot_hash)) fail('AdsMap snapshot pointer mismatch');
+  const saved = sync.scopes[manifest.scope_key];
+  const latest = saved?.latest_attempt?.status;
+  return { selection: snapshotId ? 'explicit' : attempt === 'complete' ? 'last_complete' : 'fallback',
+    scope_latest_attempt: ['complete','failed','partial','unavailable'].includes(latest) ? latest : 'unknown',
+    latest_complete_in_scope: saved?.last_complete_success?.snapshot_id === selected &&
+      saved.last_complete_success.snapshot_hash === manifest.snapshot_hash,
+    latest_attempt: attempt, snapshot: selected, status: manifest.status, finished_at: manifest.source.finished_at,
+    since: manifest.scope.since, until: manifest.scope.until, inventory_scope: manifest.scope.inventory_scope ?? 'standard',
+    value };
+}
+
 function md(value) { return String(value).replace(/[\r\n]+/g, ' ').replace(/[\\`*_{}\[\]<>|]/g, character => `\\${character}`); }
 function number(value) {
   if (value === '' || value == null || (typeof value !== 'string' && typeof value !== 'number')) return null;
@@ -734,7 +1051,7 @@ function outbound(row) {
   return number(row.outbound_clicks);
 }
 function ratio(numerator, denominator, scale = 1) { return numerator == null || denominator == null || denominator === 0 ? null : numerator / denominator * scale; }
-function measured(row) {
+export function measured(row) {
   const spend = number(row.spend), impressions = number(row.impressions), clicks = outbound(row);
   return { spend, impressions, outbound_clicks: clicks, outbound_ctr_fraction: ratio(clicks, impressions), outbound_cpc: ratio(spend, clicks), cpm: ratio(spend, impressions, 1000), reach: number(row.reach), frequency: number(row.frequency) };
 }
@@ -775,7 +1092,7 @@ function pickAction(list, aliases) {
   }
   return { value: null, source: null };
 }
-function rowFunnel(row) {
+export function rowFunnel(row) {
   const out = Object.fromEntries(Object.entries(FUNNEL_ALIASES).map(([key, aliases]) => [key, pickAction(row.actions, aliases)]));
   out.purchase_value = pickAction(row.action_values, PURCHASE_VALUE_ALIASES);
   return out;

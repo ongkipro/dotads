@@ -12,7 +12,7 @@ execution remain unverified until an authorized runtime trial supplies them.
 ## Ownership and access
 
 Dotfiles owns the helper, skill and guides. Private reports/assets live under
-`~/Documents/dotads-meta-report/`; repository pulls do not transfer them or their
+`~/dotads/meta/` on new devices (check `dotads-meta workspace status` for retained legacy or custom roots); repository pulls do not transfer them or their
 credentials. The separate DotAds application has its own repository and tenant
 authorization. Its documentation mirror grants no application capability.
 
@@ -26,29 +26,29 @@ No reporting command creates ads, activates spend or changes campaign budgets.
 
 For device onboarding, use the AI-owned [env preparation checklist](setup-and-commands.md#0-ai-managed-env-preparation-the-operator-fills-one-token-line):
 the AI prepares missing configuration after authorization and the operator fills
-only a missing token line. Reuse confirmed local BM metadata; ask once if BM ID
-is unknown. Preserve existing values and `token_env`, and stop on guard refusal.
+only a missing token line. Reuse confirmed local BM metadata; prefer authorized discovery before asking for an ID. Preserve existing values and `token_env`, and stop on guard refusal.
 This does not add automatic credential creation/editing to CLI setup or pulls.
 
 One device-local env profile owns one BM namespace and one token reference:
 
 ```text
 meta_ads_token_autolaris=<set locally; never paste in chat or Git>
-meta_ads_bm_id_autolaris=123456789
-meta_ads_bm_name_autolaris=AutoLaris
 meta_ads_token_another=<set locally>
-meta_ads_bm_id_another=987654321
 ```
 
 The preferred token name is `meta_ads_token_<label>`; labels use lowercase
-letters, digits and underscores, starting with a letter. The matching numeric
-`meta_ads_bm_id_<label>` is required: setup never guesses identity from a label
-or token. `meta_ads_bm_name_<label>` is optional and defaults to the local label,
+letters, digits and underscores, starting with a letter. With approval, preview `dotads-meta bm-sync --bm autolaris` (online).
+On first use, require complete discovery; select one visible candidate with
+`--id ID` if needed. Repeat with `--apply` to persist local metadata. No access
+or incomplete results never justify guessing an ID. A confirmed numeric
+`meta_ads_bm_id_<label>` is an offline fallback. For an existing ID the command
+only refreshes its name from Graph, not membership. Existing folders stay stable;
+the new name is used during staged migration. `meta_ads_bm_name_<label>` is optional and defaults to the local label,
 not a verified Meta display name. Select `--bm autolaris` (case-insensitive;
 internal keys remain uppercase).
 
 Existing `META_ACCESS_TOKEN_<KEY>` names are also supported without renaming the
-token or rewriting saved `token_env` references. Supply the explicit numeric
+token or rewriting saved `token_env` references. For offline initialization supply
 `META_BM_<KEY>_ID`; optional `META_BM_<KEY>_NAME` defaults to the key. For example:
 
 ```dotenv
@@ -59,7 +59,7 @@ META_BM_AUTOLARIS_NAME=AutoLaris
 
 Select `--bm autolaris` (case-insensitive). A token suffix is a local label, not
 an observed BM identity: AUTOLARIS is not an alias for AUTOKIRIM. A lone token
-without a configured BM ID cannot safely create a BM namespace. Do not infer an
+without a configured or saved BM ID needs explicit discovery before setup. Do not infer an
 ID from a token, display name or ad account ID. This support does not migrate
 existing saved bindings to another token reference. Defining both
 `META_ACCESS_TOKEN_<KEY>` and `META_BM_<KEY>_ACCESS_TOKEN` is rejected even if one
@@ -76,7 +76,7 @@ Store these through the existing `secrets-env` local file workflow (0600).
 Values are literal data, not shell expressions: do not add shell quoting or
 `export`. Already-injected process env profiles work too. Token presence means
 nonempty local configuration, **not verified validity or Meta permissions**.
-Missing/invalid BM IDs, invalid display names, duplicate BM IDs and conflicting token bindings fail closed.
+Offline setup skips unbound profiles with a notice; explicit selection fails until bound. Invalid IDs, invalid display names, duplicate BM IDs and conflicting token bindings fail closed.
 Only metadata and token availability leave the short-lived secrets-env loader.
 
 ```bash
@@ -122,7 +122,7 @@ to the legacy token or another BM. Binding is local declared ownership, not a
 claim that Meta verified a token's BM or that all token-visible accounts belong
 to it. The operator still chooses authorized account IDs.
 
-BM names become safe readable slugs with a BM-ID suffix. Saved IDs preserve
+BM folders use a sanitized display name and numeric ID in parentheses. Saved IDs preserve
 directories across name changes and token rotation. Profile keys/IDs are stable
 identity: changing those needs explicit reconciliation. Old flat account folders
 and operational state are never moved, copied or adopted automatically. Repeat
@@ -486,8 +486,8 @@ network checkpoints are not implemented; rerun a deliberate bounded scope.
 ## Files and publication
 
 ```text
-dotads-meta-report/
-  <bm-name>--bm_<id>/
+~/dotads/meta/
+  <bm-name> (<id>)/
     bm.json, GUIDE.md, accounts.json
     assets/
       ASSETS.md, index.json          # shared local asset provenance
@@ -603,7 +603,7 @@ explicitly planned operations.
 
 ## Interactive HTML reporting and live telemetry (adaptive pattern)
 
-When the operator asks for a visual/HTML reporting dashboard or live telemetry view over a `dotads-meta` BM or account workspace (`~/Documents/dotads-meta-report/<bm-name>--bm_<id>/`), build it as an **adaptive, data-driven UI** backed by the workspace's saved snapshots (`data/snapshots/s_*/`) plus an optional local read-only server (`server.mjs`), paired with `ui-audit` and `admin-dashboard`.
+When the operator asks for a visual/HTML reporting dashboard or live telemetry view over a `dotads-meta` BM or account workspace (`~/dotads/meta/<bm-name> (<id>)/`), build it as an **adaptive, data-driven UI** backed by the workspace's saved snapshots (`data/snapshots/s_*/`) plus an optional local read-only server (`server.mjs`), paired with `ui-audit` and `admin-dashboard`.
 
 ### 1. Architecture & data contract (extensible, never hardcoded to one client)
 - **Hybrid Offline + Live Sync:**

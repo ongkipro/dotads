@@ -33,7 +33,7 @@ when multiple profiles exist. `init --account act_ID --account-name 'Name'`
 inside that BM creates/reuses its canonical account folder; sync registers the
 same identity. BM assets are shared; temporary copies are opt-in and never
 auto-deleted. Human reports are Markdown; internal state/provenance stays JSON.
-Legacy `init name` selects the Documents root (or the selected BM root);
+Legacy `init name` selects the active Meta base (see `dotads-meta workspace status`) or the selected BM root;
 `init ./name` or an absolute path selects an explicit location. Read the [runtime guide](account-workspace-runtime.md) for
 account discovery, registry/snapshots, report rendering, local asset import and
 selected-project adoption. Preserve existing state and treat scaffold IDs as

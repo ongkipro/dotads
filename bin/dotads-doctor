@@ -24,21 +24,12 @@ fail=0
 [ -f "$ROOT/dot-module.json" ] || { echo "FAIL: missing dot-module.json" >&2; fail=1; }
 
 if command -v node >/dev/null 2>&1; then
+  "$ROOT/bin/dotads-meta" workspace status || fail=1
   "$ROOT/bin/dotads" changelog check || fail=1
   "$ROOT/bin/dotads" learn lint || fail=1
 else
-  echo "WARN: node not available; skipped dotads corpus validation" >&2
-fi
-
-WS="${DOTADS_WORKSPACE_ROOT:-$HOME/Documents/dotads-meta-report}"
-if [ -e "$WS" ] || [ -L "$WS" ]; then
-  if [ -L "$WS" ] || [ ! -d "$WS" ]; then
-    echo "FAIL: workspace root must be a real directory: $WS" >&2
-    fail=1
-  elif [ -z "$(find "$WS" -prune -type d -perm 0700 2>/dev/null)" ]; then
-    echo "FAIL: workspace root must have mode 0700: $WS" >&2
-    fail=1
-  fi
+  echo "FAIL: Node is required to validate the workspace and corpus" >&2
+  fail=1
 fi
 
 exit "$fail"

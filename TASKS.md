@@ -4,7 +4,15 @@ Updated: 2026-12-17
 
 ## Open
 
-- None.
+### T-017: Screen account trends and experiments offline
+- **REQ-11 / R3.** Use one verified BM/account pair and matched ad grain. Distinguish capture age, maturity, coverage and measurement era. Separate purchase and CPAS segment ledgers. No remote calls, orders, mutations or automated spend decisions.
+- **Done when:** fixtures cover weighted metrics, missing/zero evidence, mismatched scopes, product ambiguity and dual targets; routed local checks, independent review and ledger checks pass.
+
+### T-016: Move the private Meta workspace to ~/dotads/meta
+- **REQ-10 / R3.** Fresh devices use private platform roots. Keep explicit overrides and legacy workspaces; never auto-merge, delete or upload. Require a separate opt-in copy, integrity and identity checks before publication. Fail closed on conflicts, unsafe links or active writers.
+- **AdsMap:** agents and operators can resolve an exact pair, search saved objects, follow typed references and check snapshot freshness without credentials, broad account reads or a stale duplicate index.
+- **BM identity:** support one token per BM, explicit GET-only discovery and name preview, and local persistence of confirmed names without moving existing folders. Never infer membership from a node name lookup.
+- **Done when:** synthetic install, legacy, conflict, rerun, integrity and safety cases pass; independent migration review and separate operator approval precede private data transfer.
 
 ## Done
 

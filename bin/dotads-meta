@@ -50,7 +50,7 @@ function bmProfilesFromEnvironment() {
   }
   const profiles = [...legacy].map(key => {
     if (namedTokens.has(key) && Object.hasOwn(process.env, `META_BM_${key}_ACCESS_TOKEN`)) throw new Error("Multiple named token references claim the same BM key; keep one naming format per BM.");
-    return { key, name: process.env[`META_BM_${key}_NAME`] || (namedTokens.has(key) ? key : ""),
+    return { key, name: process.env[`META_BM_${key}_NAME`] || key,
       id: process.env[`META_BM_${key}_ID`] || "", token_env: namedTokens.has(key) ? `META_ACCESS_TOKEN_${key}` : `META_BM_${key}_ACCESS_TOKEN` };
   });
   for (const label of labels) {
@@ -68,10 +68,13 @@ function bmProfilesFromEnvironment() {
   });
 }
 
+function hasSecretFile() {
+  return fs.existsSync(process.env.SECRETS_ENV_FILE || path.join(os.homedir(), ".config", "ai-local", "secrets.env"));
+}
+
 function readBMProfiles() {
   let profiles;
-  const secretFile = process.env.SECRETS_ENV_FILE || path.join(os.homedir(), ".config", "ai-local", "secrets.env");
-  if (fs.existsSync(secretFile)) {
+  if (hasSecretFile()) {
     const result = spawnSync(resolveSecretsEnvBin(), ["run", "--", process.execPath, "-e",
       `process.stdout.write(JSON.stringify((${bmProfilesFromEnvironment.toString()})()))`],
     { encoding: "utf8", timeout: 15_000, maxBuffer: 1024 * 1024 });
@@ -83,7 +86,14 @@ function readBMProfiles() {
   }
   const ids = new Set();
   for (const profile of profiles) {
-    if (!profile.name.trim() || /[\x00-\x1f\x7f]/.test(profile.name) || profile.name.length > 160 || !/^[0-9]+$/.test(profile.id)) {
+    if (!profile.id) {
+      const binding = savedBusiness(profile, reportingBaseRoot());
+      if (!binding) continue; // token-only profile, pending explicit online discovery
+      profile.id = binding.saved.id;
+      profile.name = binding.saved.name;
+    }
+    if (typeof profile.name !== "string" || !profile.name.trim() || /[\x00-\x1f\x7f]/.test(profile.name) ||
+        profile.name.length > 160 || typeof profile.id !== "string" || !/^[1-9][0-9]{0,31}$/.test(profile.id)) {
       throw new Error(`BM profile ${profile.key} requires a valid display name and numeric BM ID: use meta_ads_bm_id_<label> (or legacy META_BM_<KEY>_ID). Token values are never folder names.`);
     }
     if (ids.has(profile.id)) throw new Error("Multiple token profiles claim the same BM ID; keep one profile per BM.");
@@ -93,12 +103,10 @@ function readBMProfiles() {
 }
 
 function reportingBaseRoot() {
-  return process.env.DOTADS_WORKSPACE_ROOT?.trim() ? path.resolve(process.env.DOTADS_WORKSPACE_ROOT.trim()) :
-    path.join(os.homedir(), "Documents", "dotads-meta-report");
+  return workspace.metaLocation().root;
 }
 
-function bmDirectory(profile, create = false) {
-  const base = reportingBaseRoot();
+function savedBusiness(profile, base) {
   let ancestor = path.parse(base).root;
   for (const part of base.slice(ancestor.length).split(path.sep).filter(Boolean)) {
     ancestor = path.join(ancestor, part);
@@ -106,41 +114,114 @@ function bmDirectory(profile, create = false) {
       if (fs.lstatSync(ancestor).isSymbolicLink()) throw new Error("Reporting ancestors must not be symlinks.");
     } catch (error) { if (error.code === "ENOENT") break; throw error; }
   }
-  const slug = profile.name.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 70) || "business";
-  let root = path.join(base, `${slug}--bm_${profile.id}`);
   if (fs.existsSync(base)) {
     if (!fs.lstatSync(base).isDirectory() || fs.lstatSync(base).isSymbolicLink()) throw new Error("Reporting base must be a real directory.");
     const matches = [];
     for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const file = path.join(base, entry.name, "bm.json");
-      if (!fs.existsSync(file)) continue;
-      if (fs.lstatSync(file).isSymbolicLink() || !fs.lstatSync(file).isFile()) throw new Error("BM metadata must be a regular file.");
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) {
+        if (profile.id && (entry.name.endsWith(`--bm_${profile.id}`) || entry.name.endsWith(` (${profile.id})`)))
+          throw new Error("Unregistered BM folder; explicit reconciliation required.");
+        continue;
+      }
+      if (!stat.isFile()) throw new Error("BM metadata must be a regular file.");
       const saved = readJsonFile(file, "BM metadata");
-      if (saved.id !== profile.id && ((typeof saved.key === "string" && saved.key.toUpperCase() === profile.key) || saved.token_env === profile.token_env)) {
+      const sameKey = typeof saved.key === "string" && saved.key.toUpperCase() === profile.key;
+      const folderId = workspace.businessIdSuffix(entry.name)?.[1];
+      if (!sameKey && saved.token_env !== profile.token_env &&
+          (!profile.id || (saved.id !== profile.id && folderId !== profile.id))) continue;
+      if (folderId && folderId !== saved.id) throw new Error("Selected BM folder and metadata disagree; explicit reconciliation required.");
+      if (profile.id && saved.id !== profile.id)
         throw new Error("Saved BM ID conflicts with this profile/token reference; explicit reconciliation required.");
-      }
-      if (saved.id === profile.id) {
-        if (saved.schema_version !== 1 || saved.key !== profile.key || saved.token_env !== profile.token_env) throw new Error("BM identity/token-reference conflict; explicit reconciliation required.");
-        matches.push(path.dirname(file));
-      }
+      if (saved.schema_version !== 1 || saved.key !== profile.key || saved.token_env !== profile.token_env ||
+          typeof saved.id !== "string" || !/^[1-9][0-9]{0,31}$/.test(saved.id))
+        throw new Error("BM identity/token-reference conflict; explicit reconciliation required.");
+      matches.push({ directory: path.dirname(file), saved });
     }
     if (matches.length > 1) throw new Error("Duplicate BM directories; select and reconcile them explicitly.");
-    if (matches.length) root = matches[0];
-    else if (fs.existsSync(path.join(root, "bm.json"))) throw new Error("BM directory name collision; existing identity left untouched.");
+    return matches[0];
   }
-  if (create) {
-    ensureWorkspaceRoot(base);
+}
+
+function bmDirectory(profile, create = false, identitySource = null) {
+  const base = reportingBaseRoot();
+  const target = path.join(base, workspace.businessFolder(profile));
+  if (!create) {
+    const existing = savedBusiness(profile, base);
+    if (!existing && fs.lstatSync(target, { throwIfNoEntry: false })) throw new Error("BM directory name collision; reconcile explicitly.");
+    return existing?.directory ?? target;
+  }
+  ensureWorkspaceRoot(base);
+  // Already bound BMs have their own registry locks. Only namespace writes need the global lock.
+  const bound = savedBusiness(profile, base);
+  if (bound && !identitySource) {
+    workspace.ensureRoot(bound.directory);
+    workspace.ensureBMAssets(bound.directory);
+    return bound.directory;
+  }
+  return workspace.withBusinessLock(base, () => {
+    const existing = savedBusiness(profile, base);
+    const root = existing?.directory ?? target;
+    if (identitySource && existing) {
+      workspace.saveBusinessName(root, profile, identitySource);
+      return root;
+    }
     // Never claim an unowned legacy folder, even if its name happens to match.
-    if (fs.existsSync(root) && !fs.existsSync(path.join(root, "bm.json"))) throw new Error("Existing unregistered BM folder left untouched; explicit adoption required.");
+    if (!existing && fs.lstatSync(root, { throwIfNoEntry: false })) throw new Error("Existing unregistered BM folder left untouched; explicit adoption required.");
     workspace.ensureRoot(root);
     const file = path.join(root, "bm.json");
-    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ schema_version: 1, id: profile.id, key: profile.key,
-      name: profile.name, token_env: profile.token_env, identity_source: "LOCAL_ENV_UNVERIFIED" }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    if (!existing) fs.writeFileSync(file, JSON.stringify({ schema_version: 1, id: profile.id, key: profile.key,
+      name: profile.name, token_env: profile.token_env, identity_source: identitySource || "LOCAL_ENV_UNVERIFIED",
+      ...(identitySource ? { name_source: "META_GRAPH", name_synced_at: new Date().toISOString() } : {})
+    }, null, 2) + "\n", { flag: "wx", mode: 0o600, flush: true });
     workspace.ensureBMAssets(root);
+    return root;
+  });
+}
+
+// Only this explicit command talks to Graph for onboarding. Never enumerate every token.
+function cmdBMSync(argv) {
+  const { values } = parseArgs({ args: argv, options: {
+    bm: { type: "string", multiple: true }, id: { type: "string", multiple: true }, apply: { type: "boolean" },
+  }});
+  if (values.bm?.length !== 1 || !/^[a-z][a-z0-9_]*$/i.test(values.bm[0]) ||
+      (values.id && (values.id.length !== 1 || !/^[1-9][0-9]{0,31}$/.test(values.id[0]))))
+    throw new Error("Usage: bm-sync --bm KEY [--id NUMERIC_CANDIDATE] [--apply]");
+  const profiles = readBMProfiles();
+  const profile = profiles.find(p => p.key === values.bm[0].toUpperCase());
+  if (!profile?.available) throw new Error("Selected BM token profile is absent or blank; no lookup performed.");
+  const chosen = values.id?.[0] || profile.id;
+  if (profile.id && chosen !== profile.id) throw new Error("Cannot change a bound BM ID with bm-sync.");
+  const base = reportingBaseRoot();
+  const previous = savedBusiness(profile, base);
+  const request = profile.id ? { operation: "business", business_id: profile.id } : { operation: "businesses" };
+  const data = collectProvider(request, profile.token_env);
+  const rows = data?.businesses;
+  if (data?.coverage?.status !== "complete" || data.coverage.pagination_exhausted !== true ||
+      !Array.isArray(data.errors) || data.errors.length || !Array.isArray(rows) ||
+      rows.some(row => typeof row?.id !== "string" || !/^[1-9][0-9]{0,31}$/.test(row.id) ||
+        typeof row.name !== "string" || !row.name.trim() || row.name.length > 160 ||
+        /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]|\[REDACTED\]/i.test(row.name)) ||
+      new Set(rows.map(row => row.id)).size !== rows.length || (profile.id && rows.length !== 1))
+    throw new Error("Incomplete or invalid BM response; check Business permissions. No binding changed.");
+  if (!rows.length) throw new Error("No visible BM. Check access or supply a confirmed BM ID in the profile; never infer it from an ad account.");
+  if (!chosen && rows.length > 1) {
+    console.log(JSON.stringify({ mode: "selection_required", candidates: rows.map(({ id, name }) => ({ id, name })) }));
+    throw new Error("Multiple businesses visible; rerun with --id from the list. Nothing saved.");
   }
-  return root;
+  const business = chosen ? rows.find(row => row.id === chosen) : rows[0];
+  if (!business) throw new Error("Selected BM ID not returned by Meta; binding unchanged.");
+  if (profiles.some(p => p !== profile && p.id === business.id)) throw new Error("BM ID already bound to another profile.");
+  const next = { ...profile, id: business.id, name: business.name };
+  const directory = bmDirectory(next);
+  const source = profile.id ? previous?.saved.identity_source || "LOCAL_ENV_UNVERIFIED" : "META_BUSINESSES_EDGE";
+  if (values.apply) bmDirectory(next, true, source);
+  console.log(JSON.stringify({ mode: values.apply ? "saved" : "preview", key: profile.key,
+    id: next.id, name: next.name, previous_name: previous?.saved.name ?? null,
+    folder: path.basename(directory), migration_folder: workspace.businessFolder(next),
+    lookup: request.operation, renamed: false }));
 }
 
 function configureBM(sub, rest) {
@@ -163,12 +244,19 @@ function configureBM(sub, rest) {
     const label = key.toLowerCase();
     throw new Error(`No named BM profile matching --bm ${label} was detected by the configured loader. This is not a token-validity check; do not replace an existing token based on this error. Check the selected configuration source and active literal NAME=VALUE keys: meta_ads_token_${label}, meta_ads_bm_id_${label} (optional meta_ads_bm_name_${label}); existing META_ACCESS_TOKEN_<KEY> with META_BM_<KEY>_ID and legacy META_BM_* profiles remain supported.`);
   }
+  const pending = requested ? !requested.id && requested : profiles.find(profile => !profile.id && profile.available);
+  if (pending) {
+    const message = `BM ${pending.key} needs a numeric BM ID or explicit discovery: dotads-meta bm-sync --bm ${pending.key}. No API calls made.`;
+    if (!requested && sub === "setup" && rest.includes("--workspace-only")) console.error("NOTICE: " + message);
+    else throw new Error(message);
+  }
   if (sub === "setup") {
     if (requested && !requested.available) throw new Error(`BM profile ${key} was detected, but its named token is unavailable or blank. Setup stopped before creating directories; no Meta token-validity check was performed.`);
-    return { rest, profiles: requested ? [requested] : profiles };
+    return { rest, profiles: requested ? [requested] : profiles.filter(profile => profile.id) };
   }
   if (!key && profiles.length > 1) throw new Error("Multiple Business Managers configured; select --bm <KEY> explicitly.");
   selectedBM = requested || profiles[0] || null;
+  if (selectedBM && !selectedBM.id) throw new Error("Unbound BM profile; complete bm-sync before use.");
   if (selectedBM) bmDirectory(selectedBM, selectedBM.available);
   return { rest, profiles };
 }
@@ -360,14 +448,21 @@ Subcommands:
       Read the public Indonesia shopping baseline offline. Other markets never inherit ID data.
       Province/city evidence retains source periods, populations, and coverage limits.
 
+  bm-sync --bm <KEY> [--id <candidate>] [--apply]
+      Online GET of BM ID/name. Preview by default. Apply saves one local binding; never renames an existing folder.
+      With only meta_ads_token_<label>, select one visible BM. A known ID refreshes its name only.
+
   setup [--version <ver>] [--workspace-only] [--bm <KEY>]
-      Prepare BM workspaces from meta_ads_token_<label> + meta_ads_bm_id_<label>.
+      Prepare BM workspaces from saved bindings or meta_ads_token_<label> + meta_ads_bm_id_<label>.
       Optional meta_ads_bm_name_<label> sets the display name. Legacy META_BM_* is supported.
       Existing META_ACCESS_TOKEN_<KEY> uses explicit META_BM_<KEY>_ID and optional _NAME;
       its token_env is preserved. Select --bm <KEY>; distinct labels are never aliased.
       --workspace-only is offline: no API calls or dependency installs.
       Otherwise ensure Meta's official meta-ads CLI (default ${DEFAULT_META_ADS_VERSION}) via pipx. setup --workspace-only and doctor flag facebook-business below 26 offline.
-      Reports live in ~/Documents/dotads-meta-report/<name>--bm_<id>/ (0700).
+      New reports live in ~/dotads/meta/<name> (<id>)/ (0700).
+  workspace status | install | migrate [--apply]
+      Offline only. Inspect the root, install private folders, or preview a legacy migration.
+      Stop all writers and obtain private-data approval before applying. Never deletes originals.
       Select --bm <KEY> on account/report/campaign commands when multiple BMs exist.
 
   init [dir-or-account-slug] [--force]
@@ -494,6 +589,12 @@ function readSecretToken(tokenEnvName = "META_ACCESS_TOKEN") {
     if (tokenEnvName !== "META_ACCESS_TOKEN" && tokenEnvName !== selectedBM.token_env) throw new Error("Selected BM conflicts with the requested token reference.");
     tokenEnvName = selectedBM.token_env;
   }
+  const named = selectedBM || /^(meta_ads_token_|META_ACCESS_TOKEN_|META_BM_)/.test(tokenEnvName);
+  if (named && !hasSecretFile()) {
+    const injected = process.env[tokenEnvName]?.trim();
+    if (!injected) throw new Error("Unable to load the selected token from the injected environment.");
+    return injected;
+  }
   const bin = resolveSecretsEnvBin();
   const res = spawnSync(bin, ["get", tokenEnvName], {
     encoding: "utf8",
@@ -502,6 +603,8 @@ function readSecretToken(tokenEnvName = "META_ACCESS_TOKEN") {
   if (res.status === 0 && res.stdout && res.stdout.trim()) {
     return res.stdout.trim();
   }
+  if (named)
+    throw new Error("Unable to load the selected token from secrets-env; no ambient fallback.");
   if (process.env[tokenEnvName] && process.env[tokenEnvName].trim()) {
     return process.env[tokenEnvName].trim();
   }
@@ -659,6 +762,8 @@ function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
     let data;
     try { data = JSON.parse(result.stdout); }
     catch { throw new Error("Meta SDK collector did not return a valid JSON envelope."); }
+    if (["business", "businesses"].includes(request.operation) && JSON.stringify(data).includes(token))
+      throw new Error("Credential material detected in BM response.");
     if (request.operation === "collect" && !isDeepStrictEqual(data.scope, plan.scope)) {
       throw new Error("Provider returned a different collection scope from its validated plan.");
     }
@@ -2732,6 +2837,9 @@ function defaultWorkspaceRoot() {
 }
 
 function ensureWorkspaceRoot(wsRoot = defaultWorkspaceRoot()) {
+  if (wsRoot === path.join(os.homedir(), "dotads", "meta") && !process.env.DOTADS_WORKSPACE_ROOT?.trim()) {
+    workspace.metaWorkspaceStatus(true);
+  }
   // Reject ancestor links before mkdir/chmod, not just a linked final component.
   let current = path.parse(wsRoot).root;
   for (const part of wsRoot.slice(current.length).split(path.sep).filter(Boolean)) {
@@ -4759,6 +4867,22 @@ function main() {
   let rest = argv.slice(1);
 
   try {
+    if (sub === "workspace") {
+      const [action, flag] = rest;
+      if (rest.length === 1 && ["status", "install"].includes(action)) {
+        const location = workspace.metaWorkspaceStatus(action === "install");
+        console.log(JSON.stringify(location));
+        if (location.mode === "legacy") console.error("NOTICE: Legacy workspace retained. Preview: dotads-meta workspace migrate");
+      } else if (action === "migrate" && (rest.length === 1 || (rest.length === 2 && flag === "--apply"))) {
+        try { console.log(JSON.stringify(workspace.migrateMeta(flag === "--apply"))); }
+        catch (error) {
+          // Filesystem errors may include private names. Do not send them to logs.
+          throw new Error(error.message.startsWith("dotads workspace:") ?
+            error.message.split(": ", 2).join(": ") : "Migration stopped; inspect private source, links and staging locally.");
+        }
+      } else throw new Error("Usage: dotads-meta workspace status | install | migrate [--apply]");
+      return;
+    }
     if (sub === "analyst") {
       const script = fileURLToPath(new URL("./_dotads-analyst.py", import.meta.url));
       const result = spawnSync("python3", ["-I", script, ...rest],
@@ -4770,6 +4894,9 @@ function main() {
     const configured = configureBM(sub, rest);
     if (configured?.rest) rest = configured.rest;
     switch (sub) {
+      case "bm-sync":
+        cmdBMSync(rest);
+        break;
       case "baseline":
         cmdBaseline(rest);
         break;

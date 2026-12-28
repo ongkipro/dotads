@@ -121,17 +121,22 @@ def date_value(value):
 
 def validate(request):
     require(isinstance(request, dict), "Request must be a JSON object.")
+    if request.get("operation") == "business":
+        require(set(request) == {"operation", "business_id"} and isinstance(request["business_id"], str)
+                and re.fullmatch(r"[1-9][0-9]{0,31}", request["business_id"]),
+                "Name refresh requires a previously selected numeric business ID.")
+        return copy.deepcopy(request)
     require(not set(request) - {"operation", "account_id", "since", "until", "date_preset", "levels",
                                "breakdowns", "attribution", "action_report_time", "max_pages", "metric_profile",
                                "inventory_scope", "entity_ids", "scan_active_edges"},
             "Request contains unsupported parameters.")
     operation = request.get("operation")
-    require(operation in ("accounts", "collect", "insights", "resolve_entities"), "Unsupported operation.")
+    require(operation in ("businesses", "accounts", "collect", "insights", "resolve_entities"), "Unsupported operation.")
     result = copy.deepcopy(request)
     pages = result.setdefault("max_pages", 100)
     require(type(pages) is int and 1 <= pages <= 1000, "max_pages must be an integer from 1 to 1000.")
-    if operation == "accounts":
-        require(not set(request) - {"operation", "max_pages"}, "Account discovery accepts only max_pages.")
+    if operation in ("accounts", "businesses"):
+        require(not set(request) - {"operation", "max_pages"}, "Discovery accepts only max_pages.")
         return result
     require(isinstance(result.get("account_id"), str) and
             re.fullmatch(r"act_[1-9]\d*", result["account_id"]) is not None,
@@ -214,7 +219,7 @@ def utc_now():
 
 def planned_scope(request):
     """Canonical scope from a validated request; no SDK or environment access."""
-    if request["operation"] in ("accounts", "resolve_entities"):
+    if request["operation"] in ("business", "businesses", "accounts", "resolve_entities"):
         return {}
     scope = {key: copy.deepcopy(request[key]) for key in
              ("since", "until", "levels", "breakdowns", "attribution", "action_report_time")}
@@ -334,6 +339,11 @@ def row_identity(row, resource, account_id, query=None, currency=None):
         json.dumps(row, allow_nan=False)
     except (TypeError, ValueError, RecursionError):
         raise ProviderError("INVALID_ROW", "Meta returned a row that is not valid JSON data.") from None
+    if resource == "businesses":
+        if not (isinstance(row.get("id"), str) and re.fullmatch(r"[1-9][0-9]{0,31}", row["id"])
+                and isinstance(row.get("name"), str) and row["name"].strip() and len(row["name"]) <= 160):
+            raise ProviderError("INVALID_ROW", "Invalid business identity.")
+        return row["id"]
     if resource == "accounts":
         return account_record(row)["id"]
     if row.get("account_id") != account_id[4:]:
@@ -825,10 +835,20 @@ def run(request, api=None, sdk_version=None, sleep=time.sleep):
         api, sdk_version = create_api()
     source = {"kind": "META_BUSINESS_SDK", "sdk_version": sdk_version,
               "api_version": api._api_version, "effective_api_version": None, "started_at": started}
-    if request["operation"] == "accounts":
-        result = paginate(api, ("me", "adaccounts"), {"fields": list(ACCOUNT_FIELDS), "limit": PAGE_SIZE},
-                          request["max_pages"], "accounts", sleep=sleep)
-        response = {"accounts": result.pop("rows"), "coverage": {key: result[key] for key in ("status", "pagination_exhausted")},
+    if request["operation"] == "business":
+        # Name refresh for a declared ID only. A Graph node lookup is not proof of membership.
+        business_id = request["business_id"]
+        row = api_get(api, (business_id,), {"fields": ["id", "name"]}, sleep)
+        if row_identity(row, "businesses", None) != business_id:
+            raise ProviderError("INVALID_ROW", "Business identity mismatch.")
+        response = {"businesses": [{"id": business_id, "name": row["name"]}], "source": source,
+                    "coverage": {"status": "complete", "pagination_exhausted": True}, "errors": []}
+    elif request["operation"] in ("accounts", "businesses"):
+        resource = request["operation"]
+        edge, fields = ("businesses", ["id", "name"]) if resource == "businesses" else ("adaccounts", list(ACCOUNT_FIELDS))
+        result = paginate(api, ("me", edge), {"fields": fields, "limit": PAGE_SIZE},
+                          request["max_pages"], resource, sleep=sleep)
+        response = {resource: result.pop("rows"), "coverage": {key: result[key] for key in ("status", "pagination_exhausted")},
                     "errors": result["errors"], "source": source}
     else:
         account_id = request["account_id"]

@@ -23,8 +23,8 @@ tests/*
 
 | Coverage pattern | Members |
 |---|---|
-| `*` | 13 |
-| `bin/*` | 9 |
+| `*` | 15 |
+| `bin/*` | 11 |
 | `packages/*/*` | 3 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
@@ -39,10 +39,12 @@ tests/*
 - [Offline analyst MER, ab-test, breakdown, cohort, fatigue and view-share](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
-- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
+- [dotads](bin/dotads): CLI dispatch, offline AdsMap selection, changelog list/check and learn query/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
-- [BM workspace isolation](bin/_dotads-workspace.mjs): local account workspace selection and persistence.
+- [Ads Intelligence](bin/_dotads-intelligence.mjs): account-scoped snapshot health, paired trends, observed product sets and experiment screens.
+- [AdsMap](bin/_dotads-map.mjs): local object dictionary, search, lineage and CLI output.
+- [BM workspace isolation](bin/_dotads-workspace.mjs): local Meta root routing, staged migration, account workspace selection and persistence.
 - [Python SDK provider](bin/_dotads-meta-provider.py): Meta request adapter; test against substituted HTTP.
 - [CPAS collaborative ads](skills/meta-ads-cli/references/cpas-collaborative-ads.md): catalog and audience constraints, not website tracking.
 - [Algorithm era freshness](packages/registry/index.mjs): source validation and historical comparison rules.
@@ -51,6 +53,9 @@ tests/*
 
 ## Contracts
 
+- [Delivery ledger](.delivery): local change boundaries, checks and required review for sensitive migrations.
+
+- [AGENTS.md](AGENTS.md): private AdsMap routing and account scope rules.
 - [README.md](README.md): companion integration and local checks.
 - [STATUS.md](STATUS.md): current handoff, not release evidence.
 - [TASKS.md](TASKS.md): work queue including deferred integrations.

@@ -162,6 +162,26 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(provider.DATE_PRESETS.issubset(set(vars(AdsInsights.DatePreset).values())))
         self.assertTrue(provider.BREAKDOWNS.issubset(set(vars(AdsInsights.Breakdowns).values())))
 
+    def test_business_discovery_and_bound_name_refresh(self):
+        first, second = {"id": "123", "name": "BM One"}, {"id": "456", "name": "Two"}
+        result = self.collect({"me/businesses": [
+            {"data": [{**first, "secret_extra": TOKEN}], "paging": {"next": "unused", "cursors": {"after": "cursor"}}},
+            {"data": [second]}]}, {"operation": "businesses"})
+        self.assertEqual(result["businesses"], [first, second])
+        self.assertTrue(result["coverage"]["pagination_exhausted"])
+        self.assertEqual(self.transport.calls[1]["params"]["after"], "cursor")
+        self.assertTrue(all(call["url"].endswith("/me/businesses") for call in self.transport.calls))
+        bad = self.collect({"me/businesses": [{"data": [first, first, {"id": "789"}]}]}, {"operation": "businesses"})
+        self.assertEqual(bad["coverage"]["status"], "partial")
+        req = {"operation": "business", "business_id": "123"}
+        self.assertEqual(self.collect({"123": [{**first, "private": TOKEN}]}, req)["businesses"], [first])
+        with self.assertRaises(provider.ProviderError):
+            self.collect({"123": [second]}, req)
+        for invalid in ({**req, "business_id": "me/accounts"}, {**req, "fields": ["email"]},
+                        {"operation": "businesses", "business_id": "123"}):
+            with self.assertRaises(provider.ProviderError):
+                provider.plan(invalid)
+
     def test_accounts_paginate_using_cursor_without_following_next_url(self):
         other = {**ACCOUNT, "id": "act_456", "account_id": "456"}
         result = self.collect({"me/adaccounts": [
