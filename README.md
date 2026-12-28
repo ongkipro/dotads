@@ -69,7 +69,7 @@ the official MCP bridge remain separate authorized work.
 
 ## Offline analyst
 
-Use `bin/dotads-meta analyst <mer|ab-test|breakdown|cohort> <file>` with
+Use `bin/dotads-meta analyst <mer|ab-test|breakdown|cohort|fatigue|view-share> <file>` with
 Python 3.9+. No BM, SDK, network, account or writes. Use normalized,
 de-identified aggregates outside Git. A JSON object or array is accepted;
 flat rows also accept UTF-8 CSV with a header. Keep the same `platform`,
@@ -98,6 +98,16 @@ Money and decimal ratios are JSON strings; unavailable ratios are null.
   gross `margin` fraction and cumulative gross revenue `d1`, `d30`, `d60`,
   `d90`. Missing future observations are not zeros. Payback is the first
   observed checkpoint with gross margin covering spend, not interpolation.
+- `fatigue --min-spend <N>` (optional `--min-impressions`, `--ctr-drop-pct`,
+  `--cpa-spike-pct`, `--concentration-pct`): one row per `creative_id`
+  (optional `concept_id`) with 7d and 28d `spend`, `impressions`, `clicks`,
+  `conversions`, and `frequency`. Explicit `--min-spend` keeps thresholds
+  currency-neutral (e.g. IDR vs USD). Flags rolling fatigue candidates and
+  concept spend concentration as observations, not pause directives.
+- `view-share` (optional `--threshold-pct`, `--min-conversions`): one row
+  with `conv_1d_view`, `conv_7d_click`, optional `conv_1d_ev`,
+  `total_conversions`, and optional `value_*` fields. Flags view-through
+  dominance over click-driven conversions as an attribution diagnostic.
 
 ## Security & Privacy Boundary
 

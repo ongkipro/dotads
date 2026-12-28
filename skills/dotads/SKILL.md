@@ -17,7 +17,7 @@ Do not infer campaign execution support from registry coverage.
 
 | Task | Owner |
 |---|---|
-| Offline MER, two-arm conversion test, grouped ROAS or D90 payback | `dotads-meta analyst` with normalized aggregate inputs; see README. Not `analyze --pull`. |
+| Offline MER, two-arm conversion test, grouped ROAS, D90 payback, creative fatigue or 1d-view share | `dotads-meta analyst` with normalized aggregate inputs; see README. Not `analyze --pull`. |
 | Offline Google manifest, validate-only creation order or diagnostic GAQL preparation | `dotads-google validate|plan|diagnose`; synthetic input only. Never live API/MCP proof. |
 | Meta Ads campaign ops, manifests, CPAS, insights, BM workspaces | `meta-ads-cli` (`dotads-meta`, `dotads-meta-mcp`) |
 | Meta Ad Library competitor research | `meta-ads-scout` |

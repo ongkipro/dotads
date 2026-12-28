@@ -98,7 +98,7 @@ ATTRIBUTION_WINDOWS = frozenset(("1d_click", "7d_click", "28d_click", "1d_view",
 PAGE_SIZE = 100
 ATTEMPTS = 3
 # Account/app/user throttles recover in minutes; second-scale retries only spend more quota.
-RATE_LIMIT_CODES = (4, 17, 32, 613, 80004)
+RATE_LIMIT_CODES = (4, 17, 32, 613, 80004, 80014)
 TIMEOUT = (10, 60)
 
 

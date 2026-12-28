@@ -36,7 +36,7 @@ tests/*
 
 ## Quick find
 
-- [Offline analyst MER, ab-test, breakdown and cohort](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
+- [Offline analyst MER, ab-test, breakdown, cohort, fatigue and view-share](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
 - [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.

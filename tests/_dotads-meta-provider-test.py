@@ -526,7 +526,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn(TOKEN, json.dumps(result))
 
     def test_rate_limit_stops_remaining_requests_and_marks_source(self):
-        for code, status in ((17, 400), (4, 400), (613, 400), (80004, 400), (1, 429)):
+        for code, status in ((17, 400), (4, 400), (613, 400), (80004, 400), (80014, 400), (1, 429)):
             with self.subTest(code=code, status=status):
                 routes = base_routes()
                 routes["act_123/adsets"] = [HTTPResponse({"error": {"code": code, "message": TOKEN}}, status)]

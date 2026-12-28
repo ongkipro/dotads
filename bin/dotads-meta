@@ -436,7 +436,7 @@ Subcommands:
       Maintain per-brand Meta Ads intelligence & unit-economics memory in memory/ads-memory.json
       and memory/MEMORY.md (learn from 1st-party data, competitor references, outsource, and audits).
 
-  analyst <mer|ab-test|breakdown|cohort> <file.json|file.csv> [--by dimension]
+  analyst <mer|ab-test|breakdown|cohort|fatigue|view-share> <file.json|file.csv> [flags]
       Offline aggregate analysis only. JSON output. See README for input schemas.
 
   analyze [<insights.json>] [--pull] [--date-preset <preset>] [--purchase-basis placed|delivered] [--delivery-rate <0..1>] [--brand <brand.json>] [--timeout <sec>] [--record-memory] [--json]

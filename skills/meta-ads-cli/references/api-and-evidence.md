@@ -1,6 +1,6 @@
 # Meta Ads API and Evidence Record
 
-Reviewed: **2026-12-20**. Read this for changing API/algorithm claims, then fetch
+Reviewed: **2026-12-28**. Read this for changing API/algorithm claims, then fetch
 the relevant current official page and installed command help. Documentation
 dates do not prove a live account's eligibility or successful request.
 
@@ -53,7 +53,7 @@ live campaign collections ran on **v26.0**. Marketing API **v24.0** retired on
 **2026-11-10**, and **v27.0** launched on **2026-11-04** while `facebook-business`
 26.0.x remains pinned to **v26.0**. The 1.2.0/24.x notes below are historical.
 
-**Update 2026-11-22:** `facebook-business` **27.0.1** is on PyPI (2026-11-21; **27.0.0** on 2026-11-19) and `facebook-nodejs-business-sdk` **27.0.0** (2026-11-19) defaults to `v27.0`, but `meta-ads` **1.3.1** (still PyPI `latest`, 2026-10-30) declares `facebook-business<27.0,>=26.0`. So `pipx install meta-ads` and `pipx upgrade meta-ads` keep the CLI on SDK 26.0.x / v26.0 until a `meta-ads` release lifts that cap; do not `pip install --force` SDK 27 into the CLI's venv to chase v27. v26.0 and v27.0 are both listed as available (expiry TBD), so staying on v26.0 is supported. Checked from PyPI metadata, not by running the CLI.
+**Update 2026-12-28:** `facebook-business` **27.0.2** is on PyPI (2026-12-18; **27.0.1** on 2026-11-21, **27.0.0** on 2026-11-19) and `facebook-nodejs-business-sdk` **27.0.0** (2026-11-19) defaults to `v27.0`, but `meta-ads` **1.3.1** (still PyPI `latest`, 2026-10-30) declares `facebook-business<27.0,>=26.0`. So `pipx install meta-ads` and `pipx upgrade meta-ads` keep the CLI on SDK 26.0.x / v26.0 until a `meta-ads` release lifts that cap; do not `pip install --force` SDK 27 into the CLI's venv to chase v27. Both `v26.0` (expiry TBD) and `v27.0` (expiry TBD) are active, while `v25.0` is scheduled until `2027-02-23`. Checked from PyPI metadata and official Meta docs.
 
 The inspected local package was meta-ads **1.2.0**, with facebook-business
 **24.0.1**. Package metadata requires facebook-business >=24.0,<25.0; the
@@ -220,5 +220,42 @@ or invent a CLI version flag to claim synchronization.
 8. **Sales & Conversion Completeness:** For `OUTCOME_SALES` / `OFFSITE_CONVERSIONS`, the ad set requires `--pixel-id` + `--custom-event-type` (e.g. `PURCHASE`), and the ad requires `--conversion-domain` (e.g. `example.com`).
 9. **Local Copy and Market Conventions (`ID` vs `MY`):** Review repetitive CTAs and destination mismatch; a WhatsApp campaign may intentionally use messaging copy. Keep natural market-specific wording and the existing ID/MY warnings. These checks do not prove a hidden ranking penalty or prohibit all CTA text.
 10. **Binary Flag Verification:** Never invent flags from third-party blog posts. Verify against the installed binary (`meta ads <resource> <action> --help`) before running custom commands.
+
+---
+
+## 5. Operational API Mechanics: Rate-Limit Headers, Async Insights & High-Impact Subcodes
+
+Verified against Meta `facebookincubator/catalogue-of-api-solutions` v2.1.0 (`5fe1c5a`, CC BY 4.0) and audited operational checks from `YSY-99/meta-ads-api-field-guide` (`077a52b`, MIT).
+
+### Rate-limit headers & stop-on-throttle
+- **Inspect usage headers instead of guessing:**
+  - `X-Business-Use-Case-Usage`: JSON per business ID with `call_count`, `total_cputime`, `total_time`, `estimated_time_to_regain_access` (minutes), and `ads_api_access_tier`.
+  - `x-fb-ads-insights-throttle`: `app_id_util_pct` and `acc_id_util_pct` for `/insights`.
+  - `x-Fb-Ads-Insights-Reach-Header`: when reach utilization hits 100%, Meta can **silently omit `reach`** from Insights rows without failing the request.
+- **Stop, do not burst-retry on throttle codes (`4`, `17`, `32`, `613`, `80004`, `80014`, HTTP `429`):** immediate retries extend the block window. Wait for `estimated_time_to_regain_access`.
+
+### Asynchronous Insights API 4-step gate
+Use async (`POST act_<ID>/insights`) for large date ranges, multi-breakdown pulls, or heavy ad-level queries:
+1. Submit `POST act_<ID>/insights` → receive `report_run_id` (~30-day lifetime; store results, not the handle).
+2. Poll `GET <report_run_id>?fields=async_status,async_percent_completion` on a sensible cadence (several seconds, exponential backoff on long runs).
+3. **Completion gate:** `async_percent_completion == 100` alone does **not** prove success (a failed job can report `100`). Require **BOTH** `async_status == "Job Completed"` **AND** `async_percent_completion == 100` before fetching. From v25.0, failed runs return `error_code` / `error_message` by default.
+4. Fetch `GET <report_run_id>/insights` and paginate via `paging.cursors`.
+
+### Signals / Dataset Quality snapshot boundaries
+- `dataset_quality?dataset_id=<DATASET_ID>&fields=web,offline` returns snapshots **as of yesterday 00:00 UTC** (label accordingly); Web EMQ (`composite_score`, recommended `>= 6.0`) and Offline Dataset Quality are separate surfaces.
+- `<PIXEL_ID>/stats` retains only **~7 days** and requires separate requests for `event_source=WEB_ONLY` and `event_source=SERVER_ONLY`.
+
+### High-impact error subcodes & silent operational gotchas
+| Code / Subcode or Field | Operational Cause & Mitigation |
+| --- | --- |
+| `10 / 1341012` | System User lacks explicit asset assignment for the referenced `page_id` or `instagram_user_id` even inside the same BM → assign the Page/IG asset in Business Settings. |
+| `100 / 1487225` | Ad set budget edit rate limit (max 4 changes/hour per ad set) → wait 60 minutes; batch budget changes instead of rapid loops. |
+| `100 / 1487124` | Cross-account `image_hash` invalid or renders wrong/placeholder asset → always re-upload media into the target ad account's `/adimages` (our SHA-256 media cache is account-local). |
+| `100 / 1815508`, `100 / 1885050` | Invalid/retired placement value in `instagram_positions` or `facebook_positions` (e.g. retired `explore` feed, `video_feeds`, invalid `search`). |
+| `190` / `data_access_expires_at` | User tokens have a separate ~90-day `data_access_expires_at` that silently breaks reads even before `expires_at` → use Business System User tokens for automation. |
+| `effective_status` vs `status` | `status` is only configured intent; always filter/monitor delivery by `effective_status`. |
+| `attribution_spec` on copies | Cross-account or donor campaign copies silently fall back to the destination account's default attribution → always pass `attribution_spec` explicitly. |
+| `excluded_custom_audiences` | Use top-level `targeting.excluded_custom_audiences` (not legacy nested `targeting.exclusions.custom_audiences`). |
+| Ads Manager deep links | Unofficial URL pattern (`CONVENTIONS.md`): `https://adsmanager.facebook.com/adsmanager/manage/ads?act=<BARE_ACCOUNT_ID>&selected_campaign_ids=<CID>&selected_adset_ids=<ASID>&selected_ad_ids=<ADID>` (verify links open the expected object). |
 
 ---

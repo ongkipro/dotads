@@ -65,10 +65,12 @@ class AnalystTests(unittest.TestCase):
         prefix = ",".join(CONTEXT.values()) + ","
         csv += "".join(prefix + line + "\n" for line in
                        ['"A, B",10,100', '"A, B",90,100', "C,25,0", "D,0,4"])
-        groups = self.invoke("breakdown", csv, "--by", "region")["groups"]
+        result = self.invoke("breakdown", csv, "--by", "region")
+        groups = result["groups"]
         self.assertEqual(groups["A, B"]["roas"], "2")
         self.assertEqual(groups["C"]["zero_revenue_spend"], "25")
         self.assertIsNone(groups["D"]["roas"])
+        self.assertIn("Breakdown Effect", result["limit"])
         self.invoke("breakdown", csv + prefix + "E,3", "--by", "region", invalid=True)
         self.invoke("breakdown", [dict(CONTEXT, day="D1", spend=-1, revenue=0)],
                     "--by", "day", invalid=True)
@@ -83,6 +85,62 @@ class AnalystTests(unittest.TestCase):
         self.assertIsNone(self.invoke("cohort", dict(data, margin=.1))["first_observed_payback_day"])
         for change in ({"customers": True}, {"d60": 2}, {"d90": "NaN"}, {"currency": ""}):
             self.invoke("cohort", {**data, **change}, invalid=True)
+
+    def test_fatigue(self):
+        rows = [
+            dict(CONTEXT, creative_id="cr_1", concept_id="hook_a",
+                 spend_7d=500000, impressions_7d=10000, clicks_7d=100, conversions_7d=10, frequency_7d=3.2,
+                 spend_28d=1500000, impressions_28d=40000, clicks_28d=800, conversions_28d=50, frequency_28d=2.1),
+            dict(CONTEXT, creative_id="cr_2", concept_id="hook_a",
+                 spend_7d=200000, impressions_7d=5000, clicks_7d=100, conversions_7d=8, frequency_7d=1.8,
+                 spend_28d=600000, impressions_28d=15000, clicks_28d=300, conversions_28d=24, frequency_28d=1.9),
+            dict(CONTEXT, creative_id="cr_3", concept_id="hook_b",
+                 spend_7d=50000, impressions_7d=500, clicks_7d=2, conversions_7d=0, frequency_7d=4.0,
+                 spend_28d=200000, impressions_28d=5000, clicks_28d=100, conversions_28d=4, frequency_28d=2.0),
+        ]
+        res = self.invoke("fatigue", rows, "--min-spend", "100000", "--min-impressions", "1000")
+        self.assertEqual(res["creative_count"], 3)
+        self.assertEqual(res["evaluated_count"], 2)
+        self.assertEqual(res["fatigued_candidate_count"], 1)
+        cand = res["fatigued_candidates"][0]
+        self.assertEqual(cand["creative_id"], "cr_1")
+        self.assertEqual(cand["signals"], ["frequency_rising", "ctr_decay", "cpa_spike"])
+        self.assertEqual(cand["ctr_drop_pct"], "50.0")
+        self.assertTrue(res["concept_diversity"]["concentration_warning"])
+        self.assertEqual(res["concept_diversity"]["unique_concept_count"], 2)
+        # Missing required currency-explicit --min-spend fails
+        self.invoke("fatigue", rows, invalid=True)
+        # Wrong flag on another command fails
+        self.invoke("mer", dict(CONTEXT, spend=100, revenue=200, new_revenue=100, margin=.5,
+                                fixed_cost=0, attributed={"social": 200}), "--min-spend", "100", invalid=True)
+        # Duplicate creative_id and clicks > impressions fail
+        self.invoke("fatigue", [rows[0], dict(rows[1], creative_id="cr_1")], "--min-spend", "100000", invalid=True)
+        self.invoke("fatigue", [dict(rows[0], clicks_7d=10001)], "--min-spend", "100000", invalid=True)
+
+    def test_view_share(self):
+        row = dict(CONTEXT, conv_1d_view=15, conv_7d_click=25, conv_1d_ev=10,
+                   value_1d_view=1500000, value_7d_click=2500000, value_1d_ev=1000000)
+        res = self.invoke("view-share", row)
+        self.assertEqual(res["total_conversions"], 50)
+        self.assertEqual(res["view_share_pct"], "30.0")
+        self.assertEqual(res["click_share_pct"], "50.0")
+        self.assertEqual(res["ev_share_pct"], "20.0")
+        self.assertTrue(res["sufficient_sample"])
+        self.assertTrue(res["view_inflation_warning"])
+        self.assertEqual(res["value_split"]["value_view_share_pct"], "30.0")
+        # Below min_conversions does not trigger warning
+        small = dict(CONTEXT, conv_1d_view=8, conv_7d_click=2)
+        res_small = self.invoke("view-share", small)
+        self.assertFalse(res_small["sufficient_sample"])
+        self.assertFalse(res_small["view_inflation_warning"])
+        # Zero conversions returns null shares
+        zero = dict(CONTEXT, conv_1d_view=0, conv_7d_click=0)
+        self.assertIsNone(self.invoke("view-share", zero)["view_share_pct"])
+        # Invalid total < sum and wrong flag fail
+        self.invoke("view-share", dict(row, total_conversions=40), invalid=True)
+        self.invoke("view-share", dict(row, total_value=1000), invalid=True)
+        self.invoke("cohort", dict(CONTEXT, customers=10, spend=100, margin=.5, d1=50, d30=100, d60=150, d90=200),
+                    "--threshold-pct", "30", invalid=True)
 
 
 if __name__ == "__main__":

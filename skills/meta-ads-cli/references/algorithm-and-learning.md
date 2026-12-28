@@ -1,6 +1,6 @@
 # Meta delivery, measurement and learning considerations
 
-Reviewed **2026-11-13**, updated **2026-12-20** (§8 & primary sources). Read this before turning account evidence into a
+Reviewed **2026-11-13**, updated **2026-12-28** (§4b–4d, §8 & primary sources). Read this before turning account evidence into a
 hypothesis, experiment or campaign change. It explains what Meta has published
 about its delivery and measurement systems and what that implies for
 `dotads-meta` learning. Tracking implementation belongs to
@@ -117,6 +117,63 @@ a **hypothesis** needs prediction, alternatives and falsification; an
 **experiment** needs change, control, primary metric, event mapping, decision
 threshold, duration, rollback and a positive minimum sample. Name one change and
 the event it should move; do not skip the hypothesis stage.
+
+### 4b. The Breakdown Effect, evaluation level, and click disambiguation
+
+- **Meta (Breakdown Effect):** Meta's delivery system maximizes total results by
+  optimizing **marginal CPA** (cost of the *next* conversion), not static
+  **average CPA**. A placement, age, gender, or ad slice can show a higher
+  average CPA while still protecting aggregate efficiency because the lower-average
+  slice has already hit a steeper marginal cost curve.
+- **Evaluate at the level where Meta allocates budget:**
+
+| Campaign Setup | Correct Primary Evaluation Level |
+| --- | --- |
+| Advantage+ Campaign Budget (CBO) | **Campaign level** |
+| Advantage+ / Automatic Placements (without CBO) | **Ad Set level** |
+| Multiple ads inside one Ad Set | **Ad Set level** |
+
+- **Local rule:** **never recommend pausing or cutting a breakdown slice based
+  solely on higher average CPA/CPM in a static breakdown table.** Inspect
+  time-series marginal trends and backend unit economics first, and frame any
+  exclusion as a testable hypothesis.
+- **Click disambiguation:** never report bare "clicks" as landing traffic. Keep
+  **Clicks (all)** (`clicks`: likes, comments, shares, profile taps, link clicks),
+  **Link Clicks** (`link_click`), and **Outbound Clicks** (`outbound_clicks`:
+  traffic actually leaving Meta surfaces) strictly separate.
+
+### 4c. Cold-start evidence contract (three independent dimensions)
+
+Before auditing or applying mature benchmarks (fatigue, frequency decay, learning
+resets, consolidation thresholds), classify these three dimensions **independently**
+without inferring one from another (adapted from MIT `AgriciDaniel/claude-ads`):
+
+1. **`account_cold_start`:** confirmed no prior delivery or spend history
+   (otherwise `unknown` if evidence is absent or contradictory).
+2. **`pixel_cold_start`:** confirmed no valid event history on the applicable
+   Pixel/Dataset — a brand-new ad account does **not** prove a cold Pixel when it
+   reuses a mature BM Pixel.
+3. **`conversion_cold_start`:** confirmed no accepted conversion history inside the
+   lag-mature attribution window — raw `PageView`/`ViewContent` events do **not**
+   prove conversion maturity.
+
+When any dimension is cold or unknown, mark history-dependent checks as
+`not_applicable` / `unknown`, prioritize signal/destination readiness, and **never
+label a creative bad solely because the Pixel or conversion history is new**.
+
+### 4d. Ad Relevance Diagnostics & vendor recommendations boundary
+
+- **Meta (Ad Relevance Diagnostics):** `quality_ranking`,
+  `engagement_rate_ranking`, and `conversion_rate_ranking` are **diagnostic tools
+  only, not auction inputs**, and are unavailable below ~500 impressions. Use them
+  only alongside funnel metrics to separate creative friction (low quality /
+  engagement) from post-click / offer mismatch (low conversion ranking while
+  engagement holds).
+- **Local (Vendor-incentive boundary):** check `act_<ID>/recommendations` (or
+  `guidance`) as evidence to inspect, but **treat Meta Opportunity Score and
+  auto-apply prompts as vendor optimization incentives, never as an account health
+  score**. Every recommendation still requires unit-economics verification and
+  explicit owner approval before any live change.
 
 ## 5. Improving ads: decision order (local)
 
@@ -266,7 +323,7 @@ Local reading for marketplace CPAS (one account, platform-attributed, see `knowl
 - Split format results by audience temperature before using lifetime tables; on cold shoppers single video deep link out-converted collection.
 - Breakdown rows under-report `catalog_segment_value`; compare placements or demographics only relatively.
 
-## Sources (retrieved 2026-11-13, refreshed 2026-12-20)
+## Sources (retrieved 2026-11-13, refreshed 2026-12-28)
 - [Three new AI innovations in ads ranking](https://business.meta.com/news/three-new-ai-innovations-in-ads-ranking/) (Meta, 2026-10-28) · [28-day app value optimization](https://business.meta.com/news/28d-app-value-optimzation/) (Meta, 2026-12-02) · [Long Memory Search Modeling](https://engineering.fb.com/2026/12/04/ml-applications/meta-long-memory-search/) (Engineering at Meta, 2026-12-04)
 
 - [Marketing API v27.0 changelog](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version27.0/) · [Marketing API v26.0 changelog](https://developers.facebook.com/documentation/ads-commerce/marketing-api/marketing-api-changelog/version26.0/)
