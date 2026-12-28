@@ -69,15 +69,18 @@ export function recall(packet, records, changes, selection) {
     s.optimization_event === context.event && s.attribution_window === context.attribution &&
     (!Object.hasOwn(s, 'ad_type') || s.ad_type === context.ad_type));
   const result = queryExperiments(eligible, context);
+  // Same market, funnel and objective, but another currency, event, attribution window or ad type.
+  const excluded = queryExperiments(records, context).total - result.total;
   const current = [], review = [];
   for (const r of result.records) {
     const reasons = r.review_reasons;
-    (reasons.length ? review : current).push({ platform: r.platform, algorithm_era: r.algorithm_era, id: r.id, stratum: r.stratum, period: r.period_month,
-      tier: r.evidence_tier, basis: r.truth_basis, hypothesis: r.hypothesis.prediction,
+    (reasons.length ? review : current).push({ platform: r.platform, algorithm_era: r.algorithm_era, id: r.id, stratum: r.stratum,
+      period: r.period_month, period_start: r.period_start ?? null, period_end: r.period_end ?? null,
+      tier: r.evidence_tier, basis: r.truth_basis, hypothesis: r.hypothesis, design: r.design,
       outcome: r.outcome, reasons, triggers: r.era_triggers?.map(t => t.changelog_id) });
   }
   if (selection && context.platform !== 'meta') throw new Error('Account evidence requires Meta context');
-  return { context, current, review, warnings: result.warnings,
+  return { context, current, review, excluded, warnings: result.warnings,
     platform_changes: changes.filter(c => c.platform === context.platform)
       .map(({ platform, id, era_tag, effective_date, category, summary, severity, last_verified, sources, invalidation_scope }) =>
         ({ platform, id, era_tag, effective_date, category, summary, severity, last_verified, sources, invalidation_scope })),

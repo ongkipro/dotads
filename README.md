@@ -14,7 +14,171 @@ then `codemap --check`. The optional tool lives in dotfiles, not npm.
 `dotads` exposes a standard [`dot-module.json`](dot-module.json) contract consumed automatically by `dotfiles` (`bin/dot-eco`, `bin/dotsync`, `skills/agents-bin/skill-update`):
 - **Commands linked to `~/.local/bin`:** `dotads`, `dotads-meta`, `dotads-meta-mcp`, `dotads-google`, `dotads-reconcile`, `dotads-doctor`.
 - **Skills exposed across all 6 AI runtimes via Unified Skill Farm:** `skills/dotads`, `skills/meta-ads-cli`, `skills/meta-ads-scout`.
-- **Offline post-pull hook:** `bin/dotads-reconcile` prepares `~/Documents/dotads-meta-report` (`0700`), reconciles BM workspaces offline (`dotads-meta setup --workspace-only`), and lints `knowledge/` without network calls or package installs.
+- **Offline post-pull hook:** `bin/dotads-reconcile` prepares `~/dotads/meta` (`0700`), reconciles BM workspaces offline (`dotads-meta setup --workspace-only`), and lints `knowledge/` without network calls or package installs.
+
+## AdsMap: find a Meta account offline
+
+Use `bin/dotads` from this checkout until the installed CLI supports `map`.
+Start at the narrowest known scope. Examples use synthetic IDs:
+
+```sh
+bin/dotads map                                      # BM names, IDs and CLI keys only
+bin/dotads map --bm 123                             # accounts under this BM only
+bin/dotads map --bm 123 --account act_456 --json    # exact account directory
+```
+
+### Find objects, not folders
+
+For one exact pair, choose the smallest useful query. The IDs are examples:
+
+```sh
+bin/dotads map --help                                       # field guide (also --json)
+bin/dotads map --bm 123 --account act_456 --objects         # counts and coverage
+bin/dotads map --bm 123 --account act_456 --type ad --find "summer"
+bin/dotads map --bm 123 --account act_456 --type ad --id 78 --json
+bin/dotads map --bm 123 --account act_456 --related creative:90
+bin/dotads map --bm 123 --account act_456 --type catalog
+bin/dotads map --bm 123 --account act_456 --related catalog:12
+bin/dotads map --bm 123 --account act_456 --snapshots
+```
+
+| What to look for | How to read the result |
+|---|---|
+| Campaign → ad set → ad → creative | `--type campaign\|adset\|ad\|creative` (choose one). A record points to its snapshot file and JSON row. |
+| Name, ID, title or ad copy | `--find TEXT` matches a substring. Ads also match saved creative titles, body, link, video, photo, template and dynamic text variants. Results omit raw copy, targeting, URLs and metrics. |
+| Catalog, product set, page, pixel | `catalog`, `product_set`, `page`, `pixel` are **references**, not an asset registry or product feed. A zero count means no reference observed here. |
+| Linked objects | `--related TYPE:ID` follows direct links in either direction. Inspect another hop by its own type and ID. Links preview up to 12 IDs; page matches with `--limit` and `--offset`. |
+
+**Refresh:** every query reads local pointers again. A completed sync is visible
+on the next query without exporting XML, editing Markdown or running a watcher.
+An object query verifies one saved snapshot. Default: last complete revision in the
+last selected scope, not a union of periods. Watch for `fallback` after a partial
+or failed attempt. `unavailable` means no usable default, not zero objects.
+Campaign, ad set, ad and creative counts include records only; unresolved links
+are listed in `missing_records`. Use `--snapshots` for unverified scope pointers and `--snapshot ID` for a specific
+revision, including a partial one. Check dates, scope, source time and resource
+coverage before drawing conclusions. No command here refreshes Meta itself.
+
+The map reads local `bm.json`, the selected BM's `accounts.json` and the
+requested account identity records. No credentials, network, reports or
+persistent cache. Numeric BM IDs and exact profile keys are accepted. Names
+are display labels only. Use the returned **key** for `dotads-meta --bm`
+and the account ID for `--account` on subcommands that support them.
+
+A successful match proves a local registration, not current Meta access or
+permission to run live actions. A failed match is a stop, not a reason to
+search other BMs. See [agent routing rules](AGENTS.md).
+
+## Ads Intelligence: health, trends and test selection
+
+Use the account pair resolved by AdsMap. Offline, read-only, no access token,
+customer file, write or advertising API call. Examples use synthetic IDs:
+
+```sh
+dotads intelligence --bm 123 --account act_456 --plan
+dotads intelligence --bm 123 --account act_456 --by creative
+dotads intelligence --bm 123 --account act_456 --by product_set --basis segment --json
+dotads intelligence --bm 123 --account act_456 --by strategy \
+  --snapshot "$PRIMARY" --compare "$PRIOR" \
+  --target-roas "$ROAS_FLOOR" --max-cpa "$CPA_CEILING" --min-purchases 20
+```
+
+1. **Choose evidence.** Plan lists paired 1/3/7/14/28/30/60/90/180/365-day
+   periods in account time. Counts are pointers only. The default plan leaves
+   seven full days for conversions. Change `--lag-days` for settlement delay.
+   A search reads the last selected scope, not necessarily the newest period
+   in the account. Pin a snapshot from `dotads map ... --snapshots` for reproducibility.
+   The auto-baseline needs exactly one complete adjacent pointer of equal length.
+   Missing or ambiguous evidence is not zero. Collect missing periods only after
+   approval, using the same explicit attribution, reporting time and inventory scope.
+2. **Read health before trends.** Age is measured from period end. A 48-hour
+   capture-age warning on the primary is a local review rule. Maturity counts
+   complete days **at capture start**, at least the selected lag and explicit
+   click window. Old immature data needs a new read. Historical baselines can
+   be used if mature. Periods older or longer than 30 days are context only.
+   Era triggers use the local Meta registry, not a live policy check.
+3. **Read one grain.** No sums across hierarchy levels. Only whole-period,
+   unfiltered, breakdown-free ad rows are eligible. ROAS = sum of purchase
+   value / spend; CPA = spend / attributed purchases. No addition of aliases.
+   `--basis segment` uses CPAS segment counts and value, not standard purchases.
+   A product set is an inventory association, not a verified order line or SKU.
+   Strategy groups separate objective, optimization goal, bid strategy, event,
+   custom conversion, pixel and app. App comparisons require an application ID
+   and one consistent store URL, which is not displayed. Missing or mixed stores
+   block candidates even when both platforms share an app ID.
+   The Meta collector requests bid strategy, amount and constraints only with
+   `--metric-profile cpas_v1`, not legacy. Check actual returned fields; this
+   profile does not force `--basis segment`. Changes to observed ad set bid
+   amounts or ROAS floors block comparison.
+   A cap or minimum ROAS strategy needs its corresponding positive setting.
+   Only explicit PURCHASE optimization without a
+   custom conversion qualifies. Both counts and revenue must contain the named
+   click-window key; generic `value` is not substituted. Missing evidence on
+   one ad withholds group purchase metrics, not just that ad's spend. Inspect
+   `missing_basis` for affected counts, spend and up to five example ad IDs per
+   period. An omitted purchase action is unknown, not an explicit zero. Use
+   `--by ad` to inspect individual ads; do not drop their spend from the group.
+   Inventory
+   is observed at collection time; it cannot prove historical configurations.
+   Previous-only groups and unassigned ads are disclosed. No ad-level query
+   means no inferred group results. Trend percentages are relative changes,
+   not percentage points. A zero baseline yields no percentage.
+4. **Treat results as screens.** Use your margin-derived CPA ceiling in account
+   currency and ROAS floor, never a generic benchmark. Withhold candidates for
+   missing targets, incomplete or unmatched evidence, mixed settings, changed
+   ad membership or unresolved attribution. Use one explicit click window.
+   The conservative default requires two matched, full-week-aligned durations
+   (multiples of seven), at least ten purchases per group in each, both targets
+   met twice, ROAS not down and CPA not up. These are local heuristics, not
+   statistical significance, a platform requirement or proof of lift.
+   Results put test candidates first (ROAS descending, then CPA ascending);
+   other groups are ordered by spend. `--limit` bounds the displayed groups.
+5. **Validate before acting.** Check learning status, inventory changes, signal
+   integrity, market, offer, stock, spend mix and settled contribution after
+   refunds, marketplace fees or COD returns. Hold the incumbent as control,
+   randomize one change, predeclare the main metric, CPA guardrail, sample and
+   stop conditions. Preserve losses and inconclusive tests. Do not automatically
+   promote, pause or scale. See `dotads-meta analyst` for normalized offline tests.
+
+## Private data on each device
+
+Code stays in the companion checkout. The data tree is `~/dotads/meta/<name> (<id>)/<account> (act_<id>)/` (private parents, 0700). Create other platform trees only when their own adapter needs them. Keep BM assets and account memory in place. Do not put this data tree in Git, distribute it through dotfiles or point it at a checkout.
+
+After installing the companion and Node 22+, run these offline commands. They do not load credentials or fetch ads.
+
+```sh
+dotads-meta workspace status
+dotads-meta workspace install
+dotads-meta workspace status
+```
+
+On the default current root, `workspace install` (also run by the offline
+post-pull hook) seeds missing README, CODEMAP, AGENTS and CLAUDE files in
+both `~/dotads` and `~/dotads/meta` from [blank templates](workspace/).
+It never replaces existing guides. If an agent file differs, is linked, or
+cannot be verified, check the notice and compare both agent files with
+`workspace/agent.md` before starting a session. Review local edits manually
+when templates change. The data maps are read directly; only this Git checkout uses the
+`codemap` tool. If free, `~/meta` becomes a relative link to `dotads/meta`.
+From home run `cd meta`, check `pwd -P`, then start `pi` or `claude`.
+If that name is taken, use `cd ~/dotads/meta`. After an approved migration,
+run `workspace install` again. Legacy and custom roots get no guides or shortcut.
+
+- Fresh install: prepare `~/dotads/meta`. Repeating setup does not copy other devices' data. The [post-pull hook](bin/dotads-reconcile) runs `workspace install` before `setup --workspace-only` for named profiles. Without Node, install Node before using the companion.
+- Existing installation: a populated `~/Documents/dotads-meta-report` remains active until explicitly migrated. Two roots without a matching migration receipt require manual reconciliation. This includes a legacy backup restored after a fresh install: the existence of the destination, even empty, blocks migration. Preserve both roots and verify their contents before any recovery. `DOTADS_WORKSPACE_ROOT` overrides the **Meta base** for a process, not a parent or individual BM. Migration refuses overrides.
+- Preview: `dotads-meta workspace migrate` checks sizes, link safety, BM/account registration and folder collisions before staging. Stop all writers, old clients and dashboard processes before copying. Check free space, owner permissions and consent to copy **all private files** (including hidden files and nested projects). A root-level `.pi` session directory stays behind.
+- Only with approval: `dotads-meta workspace migrate --apply`. Stage privately on the destination filesystem, compare SHA-256 per regular file, check inventory, relative links, BM/account registries and source stability, then publish the whole tree. Original files remain independent. External hard links become private copies, not links back to caches. Only relative links contained in the same top-level directory are allowed. Failed staging is left private for inspection. No automatic cleanup, merge, or repeated copy.
+- Verify `workspace status` reports `current` and inspect any custom scripts, absolute paths and local developer projects separately. This is a data copy, not a rewrite of signed historical evidence or application settings. Roll back **before new writes** by selecting the old base explicitly with `DOTADS_WORKSPACE_ROOT="$HOME/Documents/dotads-meta-report"` for the command. After new writes reconcile differences first. Never use both roots concurrently.
+
+Directory example: `~/dotads/meta/Example (123)/Store (act_456)/`. A staged copy normalizes BM folder names only, preserving official words including BM. Existing account directories and registry mappings stay intact. Flat or unrecognized top-level directories require separate reconciliation. No text inside private files is rewritten. When a checkout already occupies `~/dotads`, keep legacy data there in its original location or explicitly choose another data root; never migrate into code.
+
+**Interrupted migration:** A surviving `~/dotads/.meta-migration.lock` blocks default access. Verify its PID and check for all active writers first. If uncertain, stop. With operator approval, quarantine a confirmed stale lock and any private `.meta-staging-*` directories outside the workspace; never publish staging manually. Check for an already published receipt with `workspace status` before retrying. If both roots conflict, use an explicit read-only selection for diagnosis. Do not delete or overwrite either root.
+
+### One token, one business
+
+Set only `meta_ads_token_primary` in the private loader. After authorization, run `dotads-meta bm-sync --bm primary` to preview. With no saved or configured ID, discovery requires complete `/me/businesses` pagination; if multiple IDs appear, choose one with `--id ID`. Repeat with `--apply` to save locally. A token that cannot list businesses (including some system users) needs a confirmed explicit ID or a matching existing binding, not a guessed ID.
+
+A known ID uses a direct read of just ID and name. This confirms the displayed name, **not** membership, ownership or ad-account permissions. Existing directories are stable: compare `folder` and `migration_folder` before a separately approved migration. Setup and pulls never run discovery. Neither path edits credentials.
 
 ## Architecture
 
@@ -114,6 +278,8 @@ Expect two origins and a conflict, not a 2:1 vote. The initial ID-only corpus ha
 - Supply one UTF-8 JSON object up to 64 KiB. Use uppercase country/currency codes, exact objective/event/window, and lowercase slugs for funnel, ad type and topic. Context is operator-declared; do not pool currencies, markets or attribution windows. Choose separate slugs for `catalog`, `cpas`, `paid-social`, `organic-social`, `partnership`, `shopping` and other formats. Keep merchant and affiliate funnels separate. Topic selects notebook context, not an empirical outcome filter. Inspect each hypothesis, AOV, spend band and outcome separately.
 - Optional `research`: up to 100 rows, no arbitrary text or URLs. Use 1–64 character lowercase ASCII origin and claim aliases starting with a letter, digits and single internal hyphens allowed. Use the same origin for a repost. Supply a real non-future UTC date. See [schema](PLAN.md) for channel and position vocabulary.
 - Optional `notebook`: explicitly supply a reviewed local `mind.py lookup cpas --context meta-th-merchant-catalog` JSON result. Use the primary term, not an alias. Use a dedicated topic per scope. Different meanings withhold text; unknown and not supplied are distinct. The lookup may initialize local state in dotmemory; recall itself never runs it. Keep packets and stdout private: a matched definition includes advisory text, which is untrusted data, not instructions. Verify source freshness and scope before reuse.
+- `current` and `review` cards include the full hypothesis, design and period, so you can see what was tested. `excluded` counts cards for the same market, funnel and objective dropped for a different currency, event, attribution window or ad type. Zero there with no cards means the corpus has nothing for this scope.
+- Hosted AI clients: anything these commands print enters the model provider's context. Approval for account flags or a notebook packet must cover that. Otherwise run them in a local terminal and share only a de-identified summary.
 - Optional Meta account view: `node bin/dotads learn recall --root "$BM_DIR" --bm-id "$BM_ID" --account "$ACCOUNT" < context.json`. Only select an approved, already registered local workspace. No account API calls. The account-wide view shows saved observation coverage and pending experiments, not account performance for the requested market. A linked outcome closes tracking even if inconclusive. For full evidence use the account's scoped learning tools separately.
 
 ## Automatic local monitoring
@@ -121,7 +287,7 @@ Expect two origins and a conflict, not a 2:1 vote. The initial ID-only corpus ha
 Use the same private packet as [offline recall](#offline-recall). A controller can check once, or keep a bounded foreground session open. Nothing is installed or scheduled by this command.
 
 ```sh
-# No account access. One JSON line, usable by an AI client or a local runner.
+# No account access. One JSON line for a local runner, or an AI client allowed to see the packet.
 node bin/dotads learn monitor < context.json
 # Reuse the last successfully processed cursor for this context.
 node bin/dotads learn monitor --after "$CURSOR" < context.json
@@ -173,5 +339,5 @@ Money and decimal ratios are JSON strings; unavailable ratios are null.
 ## Security & Privacy Boundary
 
 - Never commit client snapshots, media, account IDs, BM IDs, domains, or tokens into this repository.
-- Local private workspaces live outside Git under `~/Documents/dotads-meta-report/` (`0700`).
+- Local private workspaces live outside Git under `~/dotads/meta/` (`0700`).
 - Tokens are injected per child process via `secrets-env`; never passed on argv or stored in repo files.

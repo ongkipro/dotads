@@ -121,7 +121,7 @@ test("new versions on each platform produce dated drafts the registry rejects un
   // An unfilled draft must never pass `dotads changelog check` by accident.
   for (const r of results) {
     for (const f of r.found) {
-      const errs = validateChangelogEntry(f.draft.entry, f.draft.file);
+      const errs = validateChangelogEntry(f.draft.entry, f.draft.file, "2027-01-20");
       assert.ok(errs.some((e) => e.includes("summary")), `${f.draft.file} passed validation unfilled`);
       assert.ok(f.draft.body.includes(f.url));
     }
@@ -131,7 +131,11 @@ test("new versions on each platform produce dated drafts the registry rejects un
   assert.equal(meta.file, "knowledge/algorithms/meta/YYYY-MM-DD-api-v28-0.json");
   // A filled draft is a valid registry entry.
   const filled = { ...google.entry, summary: "Google Ads API v27 released with breaking field removals." };
-  assert.deepEqual(validateChangelogEntry(filled, google.file), []);
+  assert.deepEqual(validateChangelogEntry({ ...filled, last_verified: "2027-01-20" }, google.file, "2027-01-20"), []);
+  assert.match(validateChangelogEntry({ ...filled, last_verified: "2027-01-21" }, google.file, "2027-01-20").join(), /invalid last_verified/);
+  for (const today of [null, "2027-1-20", new Date(), [filled]]) {
+    assert.throws(() => validateChangelogEntry(filled, google.file, today), RangeError);
+  }
 });
 
 test("a changed page layout or a failed fetch is an error, never a silent pass", async () => {
@@ -192,7 +196,7 @@ test("meta out-of-cycle dates after the registry produce drafts; a missing canar
   assert.equal(draft.file, "knowledge/algorithms/meta/2026-12-15-out-of-cycle.json");
   assert.match(draft.entry.sources[0].url, /occ-2026#december-15-2026$/);
   assert.ok(validateChangelogEntry(draft.entry, draft.file).some((e) => e.includes("summary")));
-  assert.equal(validateChangelogEntry({ ...draft.entry, summary: "Out-of-cycle change applies to all versions." }, draft.file).length, 0);
+  assert.equal(validateChangelogEntry({ ...draft.entry, summary: "Out-of-cycle change applies to all versions." }, draft.file, "2027-01-20").length, 0);
 
   // A not-yet-published year page (HTTP 404) is tolerated; other failures are not.
   const early = await runWatch({ entries, fetchText: fakeFetch({ ...CURRENT, [metaOutOfCyclePage(2027)]: new Error("HTTP 404 from x") }), today: "2027-01-02" });

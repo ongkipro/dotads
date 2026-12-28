@@ -12,7 +12,8 @@ guidance) and the `dotads` helper `dotads-meta` (injects `META_ACCESS_TOKEN`
 from `secrets-env` into the child process, validates a declarative manifest
 offline, dry-runs by default, deploys L3→L1 idempotently with SHA-256 media
 caching in `.meta-state.json`). Named env profiles automatically prepare BM roots outside dotfiles/dotads:
-`~/Documents/dotads-meta-report/<bm-name>--bm_<id>/<Account Name> (act_<id>)/`.
+`~/dotads/meta/<bm-name> (<id>)/<Account Name> (act_<id>)/`.
+Use `dotads map` for the BM index; `dotads map --bm KEY` lists only that BM's accounts. For registered accounts require `dotads map --bm KEY --account act_ID --json`; stay in the returned directory. Keep both selectors for `--objects`, `--type ad --find TEXT` or `--related catalog:ID`. Check coverage; references are not full catalogs. Missing or conflicting scope means stop, not a fallback. Check `dotads-meta workspace status`. Legacy devices and explicit overrides may still use another root. Never migrate on pull or assume approval to copy private files.
 Campaigns, notes and Markdown reports stay account-local; reusable assets live
 under the BM's `assets/` (optional temporary copies, never auto-deleted).
 Internal JSON retains state/provenance. Legacy flat roots remain unchanged.
@@ -22,8 +23,10 @@ resolve BM metadata once, then run setup and verify the actual directory. Do
 not ask the operator to rebuild configuration or treat a detection error as an
 invalid token. Env preparation needs authorization; setup/pull do not edit secrets.
 Use `setup --workspace-only` offline, and `--bm KEY` when multiple BMs exist.
-Preferred env names are `meta_ads_token_<label>` + required
-`meta_ads_bm_id_<label>`, with optional `meta_ads_bm_name_<label>`.
+Prefer one `meta_ads_token_<label>` per BM. With approval preview `bm-sync --bm KEY`;
+choose `--id ID` if ambiguous, then repeat with `--apply` to save the local binding.
+`meta_ads_bm_id_<label>` remains an explicit fallback; `meta_ads_bm_name_<label>`
+is optional. Refreshing a known ID confirms its name, not business membership.
 Use `--bm autolaris` for `meta_ads_token_autolaris`; selection is case-insensitive.
 Existing `META_ACCESS_TOKEN_<KEY>` works with explicit `META_BM_<KEY>_ID`
 and optional `_NAME`; preserve its exact `token_env` and select `--bm <KEY>`.
@@ -42,13 +45,14 @@ Read only this file up front; open the reference the chosen path names.
 | Plan or build a campaign from a manifest | §1 → `validate` → `deploy` (dry-run) → show plan → approval → `--apply` | `references/rules-and-tutorial.md`; commands in `setup-and-commands.md` §2–3 |
 | Read-only diagnostics, insights, raw `meta` command | `dotads-meta run --brand ./brand.json -- …`; check `--help` first | `setup-and-commands.md` §3 |
 | Website/COD campaign from existing winning post IDs (lifecycle strategy, attribution, no catalog, region exclusions) | Run the Recipe 6 checklist before the dry-run; owner sets lifecycle in Ads Manager | `references/rules-and-tutorial.md` Recipe 6 |
+| Snapshot health and matched trends | `dotads intelligence --bm KEY --account act_ID --plan`. Pin both snapshots; separate purchase vs segment. Candidates are tests only. | DotAds README, Ads Intelligence |
 | Analyze performance / ROAS | separate observation, threshold, hypothesis | `references/roas-cpr-profit-intelligence.md` |
 | How Meta delivery/learning works now, learning phase, 2026 measurement changes, turning evidence into hypotheses, improving ads | Read before `learn record` beyond observation or any optimization advice | `references/algorithm-and-learning.md` |
 | **Shopee CPAS or Shopee-affiliate campaign, Ads Manager UI flow, reference-campaign configs (GACORIN), CLI vs official docs** | Read first: never build CPAS from a template; mirror a live reference; check conversion location and ledger | `references/cpas-shopee-id-ui-playbook.md`, then the row below |
 | Shopee CPAS / Collaborative Ads (marketplace catalog segment, retailer pixel, `1-1-1` Direct-to-App `CAROUSEL_DPA`, Pure Carousel vs Collection `da_collection` / `asset_feed_spec`, in-place creative hot-swap, `InApp_SDK` vs `app_site_visit`, `catalog_segment_*` results, settlement economics) | Read before planning, reading or judging any campaign that sends traffic to Shopee | `references/cpas-collaborative-ads.md`; Recipe 5 in `references/rules-and-tutorial.md` |
 | Indonesia market baseline (explicit `ID` market only) | `dotads-meta baseline --market ID` | `references/indonesia-market.md` |
-| Local learning monitor after approved collection | Use the dotads skill and README, Automatic local monitoring. Confirm latest sync and history independently; no automatic provider call or ad change. |
-| Four-window account history / observational learning | `history --account act_ID --plan`, then authorized read or selected imports; full returned Markdown evidence feeds scoped account memory, never automatic winners/spend | `references/account-workspace-runtime.md` §Five-window account history |
+| Local learning monitor after approved collection | Use the dotads skill and README, Automatic local monitoring. Confirm latest sync and history independently; no automatic provider call or ad change. | DotAds README, Automatic local monitoring |
+| Four-window account history / observational learning | `history --account act_ID --plan`, then authorized read or selected imports; full returned Markdown evidence feeds scoped account memory, never automatic winners/spend | `references/account-workspace-runtime.md` §Four-window account history |
 | Account learning lifecycle / private cross-device handoff | `learn list/record/export/import --account act_ID`; exact evidence and stage protocols, same BM/account; offline bundles only, no automatic transfer | `references/account-workspace-runtime.md` §Account learning and private cross-device handoff |
 | Account reporting workspace | runtime guide; the revision-3 design doc is historical | `references/account-workspace-runtime.md` |
 | Interactive HTML reporting & live telemetry dashboard | adaptive Clean-Light UI over BM/account `data/snapshots/` + optional local `secrets-env` read-only `/api/live` sync; zero-prose layout, dynamic metric profiles (`standard`, `cpas_v1`, custom KPIs), verified via `ui-audit` | `references/account-workspace-runtime.md` §Interactive HTML reporting and live telemetry (adaptive pattern) |

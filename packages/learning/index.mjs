@@ -181,7 +181,8 @@ export function validateExperimentRecord(record, filePath = "<memory>", changelo
   return errors;
 }
 
-export function loadExperiments(knowledgeRoot, changelogs = [], platform) {
+// Omit changelogs to skip the registered-era check; pass [] to require one.
+export function loadExperiments(knowledgeRoot, changelogs, platform) {
   const expRoot = path.join(knowledgeRoot, "experiments");
   const records = [];
   const errors = [];
@@ -215,7 +216,7 @@ export function loadExperiments(knowledgeRoot, changelogs = [], platform) {
       if (errs.length) {
         errors.push(...errs);
       } else {
-        const era = evaluateEraFreshness(parsed, changelogs);
+        const era = evaluateEraFreshness(parsed, changelogs ?? []);
         records.push({ ...parsed, freshness: era.freshness, era_triggers: era.triggers, _file: full });
       }
     }

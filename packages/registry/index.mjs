@@ -69,7 +69,11 @@ export function matchesEra(platform, tag) {
     tag.startsWith(`${platform}:`) && /^[a-z]+:[a-z0-9][a-z0-9_-]*$/.test(tag);
 }
 
-export function validateChangelogEntry(entry, filePath = "<memory>") {
+// Nobody can verify in the future; UTC+14 is the earliest local day. Source and effective dates may be
+// future because release notes list announced changes under their planned date.
+export function validateChangelogEntry(entry, filePath = "<memory>",
+  today = new Date(Date.now() + 14 * 3600e3).toISOString().slice(0, 10)) {
+  if (!calendarDay(today)) throw new RangeError("today must be YYYY-MM-DD");
   const errors = [];
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
     return [`${filePath}: entry must be a JSON object`];
@@ -106,7 +110,7 @@ export function validateChangelogEntry(entry, filePath = "<memory>") {
       errors.push(`${filePath}: require dated HTTPS citations and a reviewed primary source for this platform`);
     }
   }
-  if (!calendarDay(entry.last_verified)) errors.push(`${filePath}: invalid last_verified date`);
+  if (!calendarDay(entry.last_verified) || entry.last_verified > today) errors.push(`${filePath}: invalid last_verified date`);
   if (entry.invalidation_scope != null) {
     const sc = entry.invalidation_scope;
     if (typeof sc !== "object" || !VALID_DOWNGRADES.has(sc.downgrade_status)) {

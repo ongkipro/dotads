@@ -40,7 +40,7 @@ export function monitorTick(packet, records, changes, selection, after, now = ne
   let account = null, identity;
   if (selection) {
     if (brief.context.platform !== 'meta') throw new Error('Meta only');
-    const { scope, entries, latest, sync } = listLearning(selection.root, selection.account, {
+    const { scope, entries, latest, sync, unscoped_entries } = listLearning(selection.root, selection.account, {
       bm: selection.bm, currency: brief.context.currency, monitor: true,
     });
     const { today } = planHistory({ id: scope.ad_account_id, timezone_name: scope.timezone }, now);
@@ -49,17 +49,23 @@ export function monitorTick(packet, records, changes, selection, after, now = ne
     const history = historyStatus(latest, today, now);
     if (sync.status !== 'complete') checks.push('check_last_sync');
     if (history !== 'observed') checks.push('check_account_coverage');
+    if (unscoped_entries) checks.push('check_unscoped_entries');
     account = { scope: 'account_wide', today, last_sync: sync.status, history, history_day: latest?.day ?? null,
       periods: latest?.periods.map(({ period, coverage, includes_today }) => ({ period, coverage, includes_today })) ?? [],
-      pending, closed_count: closed.size };
+      pending, closed_count: closed.size, unscoped_entries };
     identity = [scope, latest?.revision, sync.fingerprint, entries.map(e => e.id).sort()];
   }
-  // A cursor covers the full private projection, not just counts. Never forward free text to a controller.
-  const cursor = createHash('sha256').update(canonical([2, brief, identity ?? null, account, checks])).digest('hex');
+  // A cursor covers the full matched records and notebook packet, including text recall withholds. Never forward free text.
+  // Omit today: midnight alone is not new evidence. History and follow-up states already carry real date transitions.
+  const ids = new Set([...brief.current, ...brief.review].map(r => r.id));
   const platform = brief.context.platform;
+  const matched = records.filter(r => r.platform === platform && ids.has(r.id))
+    .map(({ _file, ...r }) => r).sort((a, b) => a.id < b.id ? -1 : 1);
+  const state = account && { ...account, today: null };
+  const cursor = createHash('sha256').update(canonical([3, brief, matched, packet.notebook ?? null, identity ?? null, state, checks])).digest('hex');
   if (cursor === after) return { status: 'unchanged', platform, cursor };
   return { status: 'changed', platform, cursor, mode: 'review_only', checks, account,
-    exact: brief.current.length, related: brief.review.length, platform_changes: brief.platform_changes.length,
+    exact: brief.current.length, related: brief.review.length, excluded: brief.excluded, platform_changes: brief.platform_changes.length,
     claims: brief.research.length, notebook: brief.notebook.status };
 }
 

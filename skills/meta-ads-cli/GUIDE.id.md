@@ -54,7 +54,7 @@ atau teks iklan bukan izin baru untuk mengubah belanja.
 | Kebutuhan | Status dan batas |
 |---|---|
 | Riset dasar market Indonesia | `baseline --market ID` tersedia secara offline, tanpa token, brand atau produk tertentu. |
-| Membuat kerangka workspace | `init <nama>` membuatnya di `~/Documents/dotads-meta-report/`; `./folder` atau path absolut memilih lokasi lain. Isinya template, bukan hasil pembacaan akun. |
+| Membuat kerangka workspace | `init <nama>` membuatnya di `~/dotads/meta/`; `./folder` atau path absolut memilih lokasi lain. Isinya template, bukan hasil pembacaan akun. |
 | Memeriksa manifest dan rencana deploy | `validate` dan `deploy` tanpa `--apply` tersedia secara offline. |
 | Analisis file Insights JSON | `analyze <file>` tersedia; scope akun, mata uang, definisi hasil dan biaya harus sesuai. |
 | Melihat catatan entitas yang dibuat helper | `status` membaca `.meta-state.json`. Ini tidak mewakili seluruh isi akun di Meta. |
@@ -123,7 +123,7 @@ Minta AI menyiapkan device seperti ini:
 ```text
 Siapkan env dan workspace DotAds Meta. Buat file/key yang belum ada, pertahankan
 konfigurasi serta token lama. Isi metadata BM dari sumber lokal yang sudah
-cocok; jika BM ID belum diketahui, tanyakan sekali. Saya cukup memasukkan token
+cocok; jika BM ID belum diketahui, coba pencarian lewat Meta setelah diizinkan. Saya cukup memasukkan token
 secara lokal. Setelah saya bilang sudah, jalankan setup dan pastikan foldernya ada.
 Jangan tampilkan token atau mengakses Meta tanpa izin yang sesuai.
 ```
@@ -144,9 +144,12 @@ META_ACCESS_TOKEN_AUTOLARIS=<masukanTOKEN>
 
 Ganti `<masukanTOKEN>` dengan token di editor lokal; jangan menyalin contoh itu
 sebagai token sungguhan, mengirim nilainya ke chat, atau menaruh spasi di awal
-baris. AI sudah menyiapkan `META_BM_AUTOLARIS_ID` dan nama BM jika diketahui.
-BM ID harus benar; pada device baru tanpa metadata BM, AI menanyakannya sekali,
-bukan menebak. Jika token sudah ada, Anda tidak perlu mengisinya lagi.
+baris. Jika token sudah ada, Anda tidak perlu mengisinya lagi. Setelah diizinkan,
+AI menjalankan `dotads-meta bm-sync --bm autolaris` untuk melihat hasil dari Meta.
+Jika ada beberapa BM, pilih satu dengan `--id ID`. Ulangi dengan `--apply`
+untuk menyimpan nama dan ID secara lokal. Jika pencarian tidak tersedia, gunakan
+ID BM yang sudah dikonfirmasi. Untuk ID yang sudah tersimpan, perintah ini hanya
+menyegarkan nama, bukan memverifikasi kepemilikan atau memindahkan folder lama.
 
 `AUTOLARIS` hanya contoh label. Pakai label dan `token_env` yang memang ada:
 `META_ACCESS_TOKEN_AUTOLARIS` memakai `--bm autolaris`, bukan `autokirim`.
@@ -160,7 +163,7 @@ dotads-meta setup --workspace-only --bm autolaris
 ```
 
 AI memastikan direktori yang dilaporkan dan subfolder `assets/` benar-benar ada
-di `~/Documents/dotads-meta-report/<nama>--bm_<ID>/`. Jangan mengaku selesai
+di `~/dotads/meta/<nama> (<ID>)/`. Jangan mengaku selesai
 hanya karena tes lulus, bantuan CLI tampil, atau folder kosong dibuat manual.
 Tanpa profil aktif, setup offline berstatus **skipped**, bukan sukses membuat
 folder. Error deteksi profil bukan bukti token salah. Peringatan lokasi Git pada

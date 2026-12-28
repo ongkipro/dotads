@@ -11,6 +11,23 @@ Updated: 2026-12-29
 
 ## Done
 
+### T-018: Route private workspace sessions through AdsMap
+- **Done 2026-12-29.** Pushed to `main` in commit `c3de822`, independent review approved after one round of changes.
+- **REQ-12 / R3.** Seed blank, portable navigation guides for both data roots on install. Preserve existing files and shortcuts. Do not inspect client records, migrate legacy data or change custom roots.
+- **Done when:** offline tests verify both agent entry points, links, modes, repeats, collisions and exclusions; repo checks and independent review pass.
+
+### T-017: Screen account trends and experiments offline
+- **Done 2026-12-29.** Pushed to `main` in commit `1f2cb14`, independent review approved; needs matched, mature captures before it can shortlist anything.
+- **REQ-11 / R3.** Use one verified BM/account pair and matched ad grain. Distinguish capture age, maturity, coverage and measurement era. Separate purchase and CPAS segment ledgers. No remote calls, orders, mutations or automated spend decisions.
+- **Done when:** fixtures cover weighted metrics, missing/zero evidence, mismatched scopes, product ambiguity and dual targets; routed local checks, independent review and ledger checks pass.
+
+### T-016: Move the private Meta workspace to ~/dotads/meta
+- **Done 2026-12-29.** Pushed to `main` in commit `1f2cb14`, independent review approved; the legacy source tree is retained until its owner removes it.
+- **REQ-10 / R3.** Fresh devices use private platform roots. Keep explicit overrides and legacy workspaces; never auto-merge, delete or upload. Require a separate opt-in copy, integrity and identity checks before publication. Fail closed on conflicts, unsafe links or active writers.
+- **AdsMap:** agents and operators can resolve an exact pair, search saved objects, follow typed references and check snapshot freshness without credentials, broad account reads or a stale duplicate index.
+- **BM identity:** support one token per BM, explicit GET-only discovery and name preview, and local persistence of confirmed names without moving existing folders. Never infer membership from a node name lookup.
+- **Done when:** synthetic install, legacy, conflict, rerun, integrity and safety cases pass; independent migration review and separate operator approval precede private data transfer.
+
 ### T-015: Verify native citations and evidence eligibility
 - **Primary requirement:** REQ-09. Done when seeded cards still load, mixed publishers and malformed scope inputs fail, derived advice is withheld, review-only cards are separated, and cursor tests distinguish corrections from reordering.
 - **Verified offline:** all 112 cross-platform citation swaps in the 15-entry registry rejected. Isolated dotmemory synthesis from a Google parent to a Meta topic withheld advisory text. Reordered JSON produced an unchanged heartbeat. Lint, 15 analyst, 7 Google, 87 Node, 38 provider tests, both Meta shell suites, skill check and codemap passed. Publisher checks are structural, not live verification.

@@ -8,6 +8,7 @@ the installed command can point at a different clone.
 <!-- codemap:coverage
 *
 bin/*
+workspace/*
 packages/*/*
 skills/*/SKILL.md
 knowledge/algorithms/*
@@ -16,6 +17,7 @@ tests/*
 .github/workflows/*
 !.gitignore
 !CODEMAP.md
+!.delivery
 !**/__pycache__
 -->
 
@@ -23,8 +25,9 @@ tests/*
 
 | Coverage pattern | Members |
 |---|---|
-| `*` | 16 |
-| `bin/*` | 9 |
+| `*` | 18 |
+| `bin/*` | 11 |
+| `workspace/*` | 5 |
 | `packages/*/*` | 6 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
@@ -34,15 +37,31 @@ tests/*
 
 <!-- codemap:inventory:end -->
 
+## CodeMap or AdsMap?
+
+Use `codemap --find` in this Git checkout for implementation questions.
+For a client, account, campaign or creative, read the private workspace's
+`CODEMAP.md` directly and run `dotads map` (AdsMap). Never index the private
+workspace with the source-code tool.
+
 ## Quick find
+
+- [Private workspace guide templates](workspace/): install missing copies with `dotads-meta workspace install`; never run repository indexing in the private data tree.
+- [Agent entry](workspace/agent.md): shared Pi and Claude isolation instructions.
+- [Workspace start](workspace/home.md): private root README.
+- [Workspace map](workspace/index.md): platform routing.
+- [Meta operator guide](workspace/meta.md): private Meta README.
+- [Meta data map](workspace/meta-map.md): AdsMap navigation and snapshots.
 
 - [Offline analyst MER, ab-test, breakdown, cohort, fatigue and view-share](bin/_dotads-analyst.py): local aggregates only, invoked by `dotads-meta analyst`.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
-- [dotads](bin/dotads): CLI dispatch, changelog list/check and learn query/recall/monitor/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
+- [dotads](bin/dotads): CLI dispatch, offline AdsMap selection, changelog list/check and learn query/recall/monitor/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
-- [BM workspace isolation](bin/_dotads-workspace.mjs): local account workspace selection and persistence.
+- [Ads Intelligence](bin/_dotads-intelligence.mjs): account-scoped snapshot health, paired trends, observed product sets and experiment screens.
+- [AdsMap](bin/_dotads-map.mjs): local object dictionary, search, lineage and CLI output.
+- [BM workspace isolation](bin/_dotads-workspace.mjs): local Meta root routing, staged migration, account workspace selection and persistence.
 - [Python SDK provider](bin/_dotads-meta-provider.py): Meta request adapter; test against substituted HTTP.
 - [CPAS collaborative ads](skills/meta-ads-cli/references/cpas-collaborative-ads.md): catalog and audience constraints, not website tracking.
 - [Algorithm era freshness](packages/registry/index.mjs): source validation and historical comparison rules.
@@ -59,7 +78,9 @@ tests/*
 - [PRD.md](PRD.md): global learning requirements and offline acceptance criteria.
 - [PLAN.md](PLAN.md): recall interface, boundaries and parallel lane ownership.
 - [RESEARCH.md](RESEARCH.md): source limitations and diagnostic counterexamples.
+- Delivery ledger (`.delivery/`, local to a worktree and not committed): change boundaries, checks and required reviews.
 
+- [AGENTS.md](AGENTS.md): private AdsMap routing and account scope rules.
 - [README.md](README.md): companion integration and local checks.
 - [STATUS.md](STATUS.md): current handoff, not release evidence.
 - [TASKS.md](TASKS.md): work queue including deferred integrations.

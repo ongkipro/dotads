@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import test from 'node:test';
+import { assess } from '../bin/_dotads-intelligence.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
 import { monitorTick } from '../packages/learning/monitor.mjs';
 import { accountBrief } from '../packages/learning/recall.mjs';
 import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, applyScopedCoverage, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
@@ -30,6 +32,371 @@ function collection(id = '123', name = 'Example account') {
     insights: [{ query: { account_id: id, since: '2026-09-01', until: '2026-09-30', level: 'ad', fields: ['ad_id', 'spend', 'impressions', 'outbound_clicks'], breakdowns: [], time_increment: 'all_days', attribution: {}, action_report_time: 'conversion' }, coverage: { status: 'complete', pagination_exhausted: true }, rows: [{ account_id: id, ad_id: '3', campaign_id: '1', adset_id: '2', spend: '10', impressions: '100', outbound_clicks: [{ action_type: 'outbound_click', value: '0' }] }], errors: [] }],
   };
 }
+test('Concurrent first use does not replace another BM asset guide', t => {
+  const { root } = fixture(t);
+  ensureRoot(root);
+  fs.writeFileSync(path.join(root, 'bm.json'), JSON.stringify({ schema_version: 1, id: '12' }));
+  const file = path.join(root, 'assets/ASSETS.md');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (target, flags, ...rest) => {
+    if (target === file && (flags & fs.constants.O_EXCL) && !fs.existsSync(file)) {
+      fs.writeFileSync(file, 'other writer');
+    }
+    return open(target, flags, ...rest);
+  });
+  ensureBMAssets(root);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'other writer');
+});
+
+test('AdsMap resolves one pair, searches linked content, refreshes and never silently mixes scopes', t => {
+  const { temporary, root } = fixture(t);
+  fs.mkdirSync(root, { mode: 0o700 });
+  const bm = path.join(root, 'Demo (12)');
+  ensureRoot(bm);
+  fs.writeFileSync(path.join(bm, 'bm.json'), JSON.stringify({ schema_version: 1, key: 'DEMO', id: '12', name: 'Demo' }));
+  const run = (...args) => spawnSync(process.execPath, [fileURLToPath(new URL('../bin/dotads', import.meta.url)),
+    'map', '--json', ...args], { encoding: 'utf8', env: { HOME: temporary, DOTADS_WORKSPACE_ROOT: root } });
+  const pair = ['--bm', '12', '--account', 'act_123'];
+  const query = (...args) => {
+    const result = run(...pair, ...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /hidden copy|cdn.example|spend_secret|other account/);
+    return JSON.parse(result.stdout).inventory;
+  };
+  const original = collection();
+  original.resources.campaigns.rows[0].promoted_object = { product_catalog_id: '67' };
+  original.resources.adsets.rows[0].promoted_object = { product_set_id: '68', pixel_id: '91' };
+  Object.assign(original.resources.creatives.rows[0], { product_set_id: '68', body: 'Hidden copy: Blueberry', title: 'Test' });
+  original.resources.ads.rows[1].creative = { id: '987' };
+  const creative = original.resources.creatives.rows[0];
+  creative.object_story_spec.video_data = { message: 'Orchard video' };
+  creative.asset_feed_spec = { bodies: [{ text: 'Blackcurrant' }], titles: [{ text: 'Summer variant' }] };
+  const first = saveSnapshot(bm, original);
+  saveSnapshot(bm, collection('456', 'other account'));
+  const summary = query('--objects');
+  assert.equal(summary.counts.ad, 2);
+  assert.equal(summary.counts.creative, 1);
+  assert.deepEqual(summary.missing_records, { creative: 1 });
+  assert.equal(query('--type','creative','--id','987').hits[0].evidence, 'reference');
+  assert.equal(query('--snapshots').verified, false);
+  for (const text of ['orchard video', 'blackcurrant', 'summer variant']) {
+    assert.equal(query('--type','ad','--find',text).hits[0].id, '3');
+  }
+  assert.equal(query('--snapshots').pointers[0].snapshot, first.snapshot_id);
+  const hit = query('--type', 'ad', '--find', 'BLUEBERRY');
+  assert.equal(hit.total, 1); assert.deepEqual(hit.hits[0].links, ['campaign:1', 'adset:2', 'creative:4']);
+  assert.equal(query('--type', 'catalog', '--id', '67').hits[0].evidence, 'reference');
+  assert.equal(query('--related', 'catalog:67').hits[0].id, '1');
+  assert.equal(query('--related', 'product_set:68').total, 2);
+  assert.equal(query('--type', 'ad', '--limit', '1', '--offset', '1').hits[0].id, '5');
+  assert.equal(query('--type', 'ad', '--id', '999').total, 0);
+  for (const args of [['--type','ad'], ['--bm','12','--find','abc'], [...pair,'--id','3'],
+    [...pair,'--snapshot','../bad'], [...pair,'--type','constructor'], [...pair,'--snapshots','--objects']]) {
+    const bad = run(...args); assert.notEqual(bad.status, 0); assert.equal(bad.stdout, '');
+  }
+  const next = collection();
+  next.resources.ads.rows[0].name = 'Fresh name';
+  const saved = saveSnapshot(bm, next);
+  assert.equal(query('--find','fresh').snapshot, saved.snapshot_id);
+  assert.equal(query('--find','fresh').total, 1);
+  assert.equal(query('--type','catalog').total, 0);
+  assert.equal(query('--snapshot', first.snapshot_id, '--type', 'catalog').total, 1);
+  recordFailure(bm, 'act_123', next.scope, 'spend_secret');
+  assert.equal(query('--objects').selection, 'fallback');
+  recordFailure(bm, 'act_123', { ...next.scope, since: '2026-09-02' }, 'spend_secret');
+  assert.equal(query('--objects').selection, 'unavailable');
+  fs.appendFileSync(path.join(saved.snapshot_path, 'ads.json'), ' ');
+  const corrupt = run(...pair, '--snapshot', saved.snapshot_id);
+  assert.equal(corrupt.status, 1); assert.equal(corrupt.stdout, '');
+});
+
+function salesSnapshot(prior = false) {
+  const value = collection();
+  const since = prior ? '2027-01-11' : '2027-01-18';
+  const until = prior ? '2027-01-17' : '2027-01-24';
+  const attribution = { action_attribution_windows: ['7d_click'] };
+  Object.assign(value.scope, { since, until, attribution });
+  Object.assign(value.source, { kind:'META_BUSINESS_SDK', started_at:'2027-02-01T02:00:00Z', finished_at:'2027-02-01T02:00:01Z' });
+  const { query, rows } = value.insights[0];
+  Object.assign(query, { since, until, attribution });
+  query.fields.push('account_currency','actions','action_values');
+  Object.assign(value.resources.campaigns.rows[0], { objective:'OUTCOME_SALES' });
+  Object.assign(value.resources.adsets.rows[0], { optimization_goal:'OFFSITE_CONVERSIONS',bid_strategy:'LOWEST_COST_WITHOUT_CAP',promoted_object:{ product_set_id:'900',custom_event_type:'PURCHASE',pixel_id:'77' } });
+  value.resources.ads.rows[1].creative = { id:'4' };
+  for (const [i, spend] of [100,300].entries()) {
+    const actions = n => ['omni_purchase','purchase'].map(action_type => ({ action_type,value:'999','7d_click':String(n) }));
+    rows[i] = { ...rows[0], ad_id:i ? '5' : '3', account_currency:'USD', date_start:since,date_stop:until,spend,
+      outbound_clicks:[{action_type:'outbound_click',value:'20'}],
+      actions:actions(prior ? 10 : 12),action_values:actions((prior ? 400 : 500) + 100*i) };
+  }
+  return { value, since, until, status:'complete', selection:'explicit', latest_complete_in_scope:true, scope_latest_attempt:'complete' };
+}
+const screen = (a = salesSnapshot(), b = salesSnapshot(true), options = {}, entries = []) =>
+  assess(a,b,a.value.account,{ by:'product_set',basis:'purchase','min-purchases':10,'lag-days':7,limit:10,
+    targets:{ roas:2,cpa:21 }, ...options },entries,new Date('2027-02-01T03:00:00Z'));
+
+test('Intelligence uses additive totals, no double attribution, exact objectives and dual business constraints', () => {
+  const [item] = screen().results;
+  assert.equal(item.id, '900');
+  assert.equal(item.state, 'TEST_CANDIDATE');
+  assert.equal(item.current.roas, 1100/400);
+  assert.equal(item.current.cpa, 400/24);
+  assert.equal(item.previous.orders,20);
+  assert.ok(item.change_pct.roas > 0 && item.change_pct.cpa < 0);
+  for (const by of ['ad','creative','campaign','adset','strategy']) assert.ok(screen(undefined,undefined,{by}).groups);
+  assert.equal(screen(undefined,undefined,{targets:null}).candidates,0);
+  assert.equal(screen(undefined,undefined,{targets:{roas:2,cpa:18}}).candidates,0);
+  assert.equal(screen(undefined,undefined,{targets:{roas:2.5,cpa:25}}).candidates,0);
+  assert.equal(screen(undefined,undefined,{'min-purchases':21}).candidates,0);
+  const worse = salesSnapshot();
+  worse.value.insights[0].rows[0].outbound_clicks = '0';
+  worse.value.insights[0].rows[0].action_values[0]['7d_click'] = '1';
+  const issue = screen(worse).results[0];
+  assert.equal(issue.state,'INVESTIGATE'); assert.match(issue.hypotheses[0],/hook/);
+  assert.equal(issue.change_pct.outbound_ctr, -50);
+  const noClicks = salesSnapshot(true);
+  for (const row of noClicks.value.insights[0].rows) row.outbound_clicks = '0';
+  assert.equal(screen(worse,noClicks).results[0].change_pct.outbound_ctr,null);
+});
+
+test('Intelligence suppresses comparisons on incompatible, invalid and missing evidence', () => {
+  for (const mutate of [
+    a => { a.value.insights[0].rows[0].account_currency='IDR'; },
+    a => { a.value.insights[0].rows[0].action_values=[]; },
+    a => { a.value.insights[0].rows[0].actions.push({ action_type:'purchase',value:'1' }); },
+    a => { a.value.insights[0].rows[0].spend='-1'; },
+    a => { a.value.insights[0].query.attribution.action_attribution_windows=['1d_click']; },
+    a => { a.value.resources.adsets.rows[0].bid_strategy='COST_CAP'; },
+    a => { a.value.resources.ads.rows[0].creative.id='7'; },
+    a => { a.status='partial'; },
+    a => { a.since='2027-01-17'; },
+    a => { a.value.source.api_version='v27.0'; },
+  ]) {
+    const a = salesSnapshot(); mutate(a);
+    const res = screen(a);
+    assert.equal(res.candidates,0);
+    assert.equal(res.results[0].change_pct,null);
+  }
+  const missing = salesSnapshot();
+  missing.value.insights[0].rows[0].actions=[];
+  assert.equal(screen(missing).results[0].current.orders,null);
+  const zero = salesSnapshot();
+  for (const r of zero.value.insights[0].rows) { r.actions[0]['7d_click']='0';r.action_values[0]['7d_click']='0'; }
+  assert.equal(screen(zero).results[0].current.orders,0);
+  assert.equal(screen(zero).results[0].current.cpa,null);
+  const mixed = salesSnapshot();
+  mixed.value.resources.creatives.rows[0].product_set_id='901';
+  assert.equal(screen(mixed).unassigned_ads,2);
+  assert.equal(screen(mixed).groups,0);
+  const broken = salesSnapshot();
+  broken.value.insights[0].query.breakdowns=['country'];
+  assert.equal(screen(broken).groups,0);
+});
+
+test('Intelligence separates captured maturity, recency, history and measurement eras', () => {
+  const a=salesSnapshot();
+  a.value.source.started_at='2027-01-25T02:00:00Z';
+  a.value.source.finished_at='2027-01-25T02:10:00Z';
+  const result=screen(a);
+  assert.equal(result.current.full_days_at_capture,0);
+  assert.ok(result.flags.includes('IMMATURE_AT_CAPTURE') && result.flags.includes('REFRESH_NEEDED'));
+  const stale=salesSnapshot();
+  stale.value.scope.until='2026-09-30'; stale.value.scope.since='2026-09-24';
+  assert.equal(screen(stale).current.tier,'HISTORICAL');
+  const entry = { id:'shift',platform:'meta',invalidation_scope:{ applies_to_before:'2027-01-19',downgrade_status:'STALE_RETEST_REQUIRED' } };
+  const era = screen(undefined,undefined,{},[entry]);
+  assert.deepEqual(era.results[0].era_triggers,['shift']);
+  assert.equal(era.results[0].change_pct,null);
+  for (const props of [{scope_latest_attempt:'failed'},{latest_complete_in_scope:false},{selection:'fallback'}])
+    assert.equal(screen({...salesSnapshot(),...props}).candidates,0);
+  const imported = salesSnapshot(); imported.value.source.import_context={};
+  assert.equal(screen(imported).candidates,0);
+});
+
+test('Only verified purchase optimization is eligible; strategies and pixels cannot be pooled', () => {
+  for (const change of [{custom_event_type:'ADD_TO_CART'}, {custom_event_type:undefined}, {custom_conversion_id:'22'}]) {
+    const a=salesSnapshot(), b=salesSnapshot(true);
+    for (const s of [a,b]) Object.assign(s.value.resources.adsets.rows[0].promoted_object,change);
+    const item=screen(a,b).results[0];
+    assert.equal(item.state,'REVIEW_ONLY');
+    assert.ok(item.reasons.includes('VERIFY_OPTIMIZATION'));
+  }
+  const a=salesSnapshot(), resources=a.value.resources;
+  resources.adsets.rows[0].promoted_object.pixel_id='78';
+  assert.ok(screen(a).results[0].reasons.includes('CONTEXT_CHANGED_OR_MIXED'));
+  const other=structuredClone(resources.adsets.rows[0]);
+  other.id='6'; other.promoted_object.custom_event_type='INITIATE_CHECKOUT';
+  resources.adsets.rows.push(other);
+  resources.ads.rows[1].adset_id=a.value.insights[0].rows[1].adset_id='6';
+  assert.equal(screen(a,undefined,{by:'strategy'}).groups,2);
+  assert.ok(screen(a).results[0].reasons.includes('VERIFY_OPTIMIZATION'));
+  resources.campaigns.rows[0].objective='OUTCOME_TRAFFIC';
+  assert.ok(screen(a).results[0].reasons.includes('NOT_SALES_OBJECTIVE'));
+});
+
+test('Named click window overrides generic counts and values; omissions disclose missing spend', () => {
+  for (const field of ['actions','action_values']) {
+    const a=salesSnapshot();
+    for (const x of a.value.insights[0].rows[1][field]) delete x['7d_click'];
+    const item=screen(a).results[0];
+    assert.ok(item.reasons.includes('PURCHASE_BASIS_UNAVAILABLE'));
+    assert.deepEqual(item.missing_basis,{current:{ads:1,spend:300,sample_ad_ids:['5']},previous:{ads:0,spend:0,sample_ad_ids:[]}});
+    assert.equal(item.current.roas,null);
+    assert.equal(item.current.spend,400);
+  }
+  const a=salesSnapshot(), b=salesSnapshot(true);
+  for (const s of [a,b]) {
+    s.value.insights[0].query.attribution.action_attribution_windows=['1d_click'];
+    for (const row of s.value.insights[0].rows) {
+      for (const x of row.actions) x['1d_click']='3';
+      for (const x of row.action_values) x['1d_click']='100';
+    }
+  }
+  const item=screen(a,b).results[0];
+  assert.equal(item.current.orders,6);
+  assert.equal(item.current.roas,0.5);
+  assert.ok(item.reasons.includes('INSUFFICIENT_EVIDENCE'));
+});
+
+test('Omitted purchase actions are not verified zeroes; retain spend and identify the gap', () => {
+  const a=salesSnapshot(), row=a.value.insights[0].rows[1];
+  row.actions=[{action_type:'link_click','7d_click':'50'}];
+  delete row.action_values;
+  const item=screen(a).results[0];
+  assert.equal(item.state,'REVIEW_ONLY');
+  assert.equal(item.current.orders,null);
+  assert.equal(item.current.spend,400);
+  assert.deepEqual(item.missing_basis.current,{ads:1,spend:300,sample_ad_ids:['5']});
+  const ads=screen(a,undefined,{by:'ad'}).results;
+  assert.equal(ads.find(x=>x.id==='3').state,'TEST_CANDIDATE');
+  assert.equal(ads.find(x=>x.id==='5').current.roas,null);
+  // Isolate the missing count: even a reported zero value cannot supply the order count.
+  row.action_values=[{action_type:'omni_purchase','7d_click':'0'}];
+  const missing=screen(a,undefined,{by:'ad'}).results.find(x=>x.id==='5');
+  assert.equal(missing.current.orders,null);
+  assert.ok(missing.reasons.includes('PURCHASE_BASIS_UNAVAILABLE'));
+});
+
+test('Separate app strategies and reject changes to app, bid cap or ROAS floor', () => {
+  const a=salesSnapshot(), b=salesSnapshot(true);
+  const current=a.value.resources.adsets.rows[0], prior=b.value.resources.adsets.rows[0];
+  for (const set of [current,prior]) {
+    delete set.promoted_object.pixel_id;
+    set.promoted_object.application_id='55';
+    set.promoted_object.object_store_url='https://store.example/ios';
+    set.optimization_goal='IN_APP_VALUE';
+  }
+  assert.equal(screen(a,b).candidates,1);
+  current.promoted_object.application_id='56';
+  const changed=() => {
+    const item=screen(a,b).results[0];
+    assert.ok(item.reasons.includes('CONTEXT_CHANGED_OR_MIXED'));
+    assert.equal(item.change_pct,null);
+    assert.equal(item.state,'REVIEW_ONLY');
+  };
+  changed();
+  assert.equal(screen(a,b,{by:'strategy'}).previous_only_groups,1);
+  current.promoted_object.application_id='55';
+  current.promoted_object.object_store_url='https://store.example/android';
+  changed();
+  const strategy=screen(a,b,{by:'strategy'});
+  assert.equal(strategy.groups,1);
+  assert.ok(strategy.results[0].reasons.includes('CONTEXT_CHANGED_OR_MIXED'));
+  assert.doesNotMatch(JSON.stringify(strategy),/store\.example/);
+  delete current.promoted_object.object_store_url;
+  assert.ok(screen(a,b).results[0].reasons.includes('VERIFY_APP_STORE'));
+  current.promoted_object.object_store_urls=['https://store.example/ios'];
+  assert.equal(screen(a,b).candidates,1);
+  current.promoted_object.object_store_urls.push('https://store.example/android');
+  assert.ok(screen(a,b).results[0].reasons.includes('VERIFY_APP_STORE'));
+  delete current.promoted_object.object_store_urls;
+  delete prior.promoted_object.object_store_url;
+  delete current.promoted_object.application_id;
+  delete prior.promoted_object.application_id;
+  assert.ok(screen(a,b).results[0].reasons.includes('VERIFY_OPTIMIZATION'));
+  for (const set of [current,prior]) set.optimization_goal='OFFSITE_CONVERSIONS';
+  for (const strategy of ['COST_CAP','LOWEST_COST_WITH_BID_CAP','LOWEST_COST_WITH_MIN_ROAS']) {
+    for (const set of [current,prior]) {
+      set.bid_strategy=strategy;
+      delete set.bid_amount;
+      delete set.bid_constraints;
+    }
+    assert.ok(screen(a,b).results[0].reasons.includes('VERIFY_BID_SETTINGS'));
+    const setBid=(set,n) => {
+      if (strategy==='LOWEST_COST_WITH_MIN_ROAS') set.bid_constraints={roas_average_floor:n};
+      else set.bid_amount=n;
+    };
+    setBid(current,20000); setBid(prior,20000);
+    assert.equal(screen(a,b).candidates,1);
+    setBid(current,25000);
+    changed();
+  }
+});
+
+test('CPAS uses only the selected purchase ledger', () => {
+  const a=salesSnapshot(), b=salesSnapshot(true);
+  for (const {value} of [a,b]) {
+    value.scope.metric_profile='cpas_v1';
+    value.insights[0].query.fields.push('catalog_segment_actions','catalog_segment_value');
+    for (const row of value.insights[0].rows) {
+      row.catalog_segment_actions=[{action_type:'purchase',value:'100','7d_click':'3'}];
+      row.catalog_segment_value=[{action_type:'purchase',value:'800','7d_click':'80'}];
+    }
+  }
+  const cpas=screen(a,b,{basis:'segment'});
+  assert.equal(cpas.results[0].current.orders,6);
+  assert.equal(cpas.results[0].current.roas,0.4);
+  assert.equal(cpas.candidates,0);
+  assert.equal(screen(a,b).results[0].current.orders,24);
+  delete a.value.resources.adsets.rows[0].promoted_object.product_set_id;
+  assert.ok(screen(a,b,{basis:'segment',by:'ad'}).results[0].reasons.includes('CHECK_SEGMENT_LINEAGE'));
+});
+
+test('Intelligence CLI pins and auto-matches within one account, never opens adjacent account data', t => {
+  const { root,temporary } = fixture(t);
+  fs.mkdirSync(root,{mode:0o700});
+  const bm=path.join(root,'Demo (12)');
+  ensureRoot(bm);
+  fs.writeFileSync(path.join(bm,'bm.json'),JSON.stringify({schema_version:1,key:'DEMO',id:'12',name:'Demo'}));
+  const capture = prior => {
+    const {value}=salesSnapshot(prior);
+    value.scope.metric_profile='cpas_v1'; // Collector profile that requests bid settings.
+    return saveSnapshot(bm,value);
+  };
+  const before=capture(true);
+  const primary=capture(false);
+  const other=saveSnapshot(bm,collection('456','private sibling'));
+  fs.writeFileSync(path.join(other.directory,'account.json'),'broken');
+  // Freeze only the child clock, after both captures, without a production test hook.
+  const clock = "import {mock} from 'node:test';mock.timers.enable({apis:['Date'],now:Date.parse('2027-02-01T03:00:00Z')});";
+  const run=(...args) => spawnSync(process.execPath,['--import','data:text/javascript,'+encodeURIComponent(clock),fileURLToPath(new URL('../bin/dotads',import.meta.url)),
+    'intelligence','--json',...args],{encoding:'utf8',env:{HOME:temporary,DOTADS_WORKSPACE_ROOT:root}});
+  const args=['--bm','12','--account','act_123'];
+  const result=run(...args,'--snapshot',primary.snapshot_id);
+  assert.equal(result.status,0,result.stderr);
+  const data=JSON.parse(result.stdout);
+  assert.equal(data.previous.snapshot,before.snapshot_id);
+  assert.equal(data.candidates,0);
+  assert.ok(data.flags.includes('TARGETS_NOT_SET'));
+  const positive=run(...args,'--by','product_set','--target-roas','2','--max-cpa','21');
+  assert.equal(positive.status,0,positive.stderr);
+  const report=JSON.parse(positive.stdout);
+  assert.equal(report.current.snapshot,primary.snapshot_id);
+  assert.equal(report.previous.snapshot,before.snapshot_id);
+  assert.equal(report.candidates,1,JSON.stringify(report.results[0]?.reasons ?? report.flags));
+  assert.equal(report.results[0].state,'TEST_CANDIDATE');
+  assert.doesNotMatch(result.stdout,/private sibling|cdn.example|example.test/);
+  const plan=JSON.parse(run(...args,'--plan').stdout).plan;
+  assert.deepEqual(plan.map(x=>x.days),[1,3,7,14,28,30,60,90,180,365]);
+  assert.ok(plan.every(x=>Date.parse(x.current.since)-Date.parse(x.previous.until)===86400000));
+  for(const bad of [['--account','act_123'],[...args,'--target-roas','2'],[...args,'--max-cpa','1','--target-roas','NaN'],
+    [...args,'--bm','12'],[...args,'--snapshot',other.snapshot_id],[...args,'--snapshot','../../private'],[...args,'--apply']]) {
+    const p=run(...bad);assert.notEqual(p.status,0);assert.equal(p.stdout,'');
+  }
+  fs.appendFileSync(path.join(primary.snapshot_path,'insights.json'),' ');
+  assert.notEqual(run(...args).status,0);
+});
+
 function historyCollection(period) {
   const payload = collection();
   payload.scope.since = period.since; payload.scope.until = period.until;
@@ -209,6 +576,19 @@ test('monitor uses latest scoped evidence, not a stale complete fallback or an i
   assert.equal(first.account.history, 'observed');
   assert.deepEqual(tick(first.cursor), { status: 'unchanged', platform: 'meta', cursor: first.cursor });
   assert.equal(tick(first.cursor, '2026-11-04T17:00:00Z').account.history, 'stale');
+  const stale = tick(undefined, '2026-11-04T17:00:00Z');
+  assert.equal(stale.account.unscoped_entries, 0);
+  assert.equal(tick(stale.cursor, '2026-11-05T17:00:00Z').status, 'unchanged', 'midnight alone is not new evidence');
+  const memoryFile = listLearning(root, selection.account).memory_path.replace('MEMORY.md', 'ads-memory.json');
+  const saved = fs.readFileSync(memoryFile), memory = JSON.parse(saved);
+  memory.entries.push({ id: 'legacy', title: 'private-legacy-note' });
+  fs.writeFileSync(memoryFile, JSON.stringify(memory));
+  const unscoped = tick(stale.cursor, '2026-11-04T17:00:00Z');
+  assert.equal(unscoped.status, 'changed');
+  assert.equal(unscoped.account.unscoped_entries, 1);
+  assert.ok(unscoped.checks.includes('check_unscoped_entries') && !stale.checks.includes('check_unscoped_entries'));
+  assert.doesNotMatch(JSON.stringify(unscoped), /private-legacy-note/);
+  fs.writeFileSync(memoryFile, saved);
   recordFailure(root, selection.account, collection().scope, 'synthetic-private-marker');
   const failed = tick(first.cursor);
   assert.equal(failed.account.last_sync, 'failed');

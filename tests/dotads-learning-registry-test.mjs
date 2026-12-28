@@ -28,11 +28,18 @@ test("recall keeps exact strata, contrary results and era warnings separate from
   const typed = { ...seed, id: "current", stratum: { ...seed.stratum, ad_type: "paid-social" },
     outcome: { ...seed.outcome, verdict: "REFUTED" } };
   const stale = { ...typed, id: "old", freshness: "STALE_RETEST_REQUIRED" };
+  assert.deepEqual(recall(context, [typed, seed], []).warnings, []);
   const rows = [typed, seed, stale];
   const brief = recall(context, rows, []);
   assert.deepEqual(brief.current.map(r => r.outcome.verdict), ["REFUTED"]);
   assert.deepEqual(brief.review.map(r => r.reasons), [["UNTYPED"], ["STALE_RETEST_REQUIRED"]]);
-  assert.match(brief.warnings[0], /ERA_SHIFT/);
+  assert.equal(brief.warnings.length, 1);
+  assert.match(brief.warnings[0], /^ERA_SHIFT_WARNING: 0 WATCH_ERA_SHIFT and 1 STALE_RETEST_REQUIRED/);
+  assert.deepEqual(brief.current[0].design, typed.design);
+  assert.deepEqual(brief.current[0].hypothesis, typed.hypothesis);
+  assert.equal(brief.excluded, 0);
+  assert.equal(recall({ ...context, event: "Purchase" }, [typed], []).excluded, 1);
+  assert.equal(recall({ ...context, market: "TH" }, [typed], []).excluded, 0);
   for (const change of [{ market: "TH" }, { currency: "USD" }, { platform: "google", topic: "google-id-leads" },
     { event: "Purchase" }, { attribution: "1d_click" }, { funnel: "marketplace_cpas_affiliate" },
     { objective: "OUTCOME_SALES" }, { ad_type: "organic-social" }]) {
@@ -41,7 +48,52 @@ test("recall keeps exact strata, contrary results and era warnings separate from
   }
 });
 
-test("selected notebook context can abstain; no automatic access or majority vote", () => {
+test("reposts keep one origin and a 2:1 split stays a conflict, not a vote", () => {
+  const cite = (origin, channel, position, date) => ({ platform: "meta", claim: "feed-match", origin, channel, position, date });
+  const { research } = recall({ ...context, research: [cite("demo-study", "forum", "supports", "2025-01-05"),
+    cite("demo-study", "youtube", "supports", "2025-01-06"), cite("demo-counter", "paper", "disputes", "2025-02-01")] }, [], []);
+  assert.equal(research.length, 1);
+  assert.equal(research[0].conflict, true);
+  assert.deepEqual(research[0].origins.map(o => [o.origin, o.evidence.length]), [["demo-counter", 1], ["demo-study", 2]]);
+  assert.deepEqual(Object.keys(research[0]).sort(), ["claim", "conflict", "origins"]);
+});
+
+test("monitor wakes when only a matched experiment's design or dates are corrected", () => {
+  const row = validExperiment({ freshness: "CURRENT", stratum: { ...validExperiment().stratum, ad_type: context.ad_type } });
+  const first = monitorTick(context, [row], []);
+  assert.equal(monitorTick(context, [{ ...row, _file: "/moved" }], [], undefined, first.cursor).status, "unchanged");
+  for (const patch of [{ design: { ...row.design, duration_days: 3 } }, { design: { ...row.design, treatment: "Cost cap" } },
+    { period_end: "2026-11-20" }, { hypothesis: { ...row.hypothesis, falsification: "Changed rule" } }, { api_version: "v27.0" }]) {
+    const next = monitorTick(context, [{ ...row, ...patch }], [], undefined, first.cursor);
+    assert.equal(next.status, "changed");
+    assert.doesNotMatch(JSON.stringify(next), /Cost cap|Changed rule/);
+  }
+});
+
+test("monitor cursor ignores record order and foreign twins but sees withheld notebook edits", () => {
+  const row = validExperiment({ freshness: "CURRENT", stratum: { ...validExperiment().stratum, ad_type: context.ad_type } });
+  const other = { ...row, id: "exp-meta-id-test-0002" };
+  const first = monitorTick(context, [row, other], []);
+  for (const rows of [[other, row], [row, other, { ...row, platform: "google" }]]) {
+    assert.equal(monitorTick(context, rows, [], undefined, first.cursor).status, "unchanged");
+  }
+  const wider = monitorTick(context, [row, other, { ...row, id: "exp-meta-id-test-0003",
+    stratum: { ...row.stratum, currency: "USD" } }], [], undefined, first.cursor);
+  assert.deepEqual([first.excluded, wider.status, wider.excluded], [0, "changed", 1]);
+  const note = { id: "a".repeat(16) + "/" + "b".repeat(16), context: context.topic, term: context.ad_type,
+    source: "summary", from: [], meaning: "Private original" };
+  const tick = (after, ...matches) => monitorTick({ ...context,
+    notebook: { status: matches.length > 1 ? "ambiguous" : "matched", matches } }, [], [], undefined, after);
+  const second = { ...note, id: note.id.replaceAll("b", "c"), source: "synthetic", meaning: "Private second" };
+  for (const rest of [[], [second]]) {
+    const before = tick(undefined, note, ...rest);
+    const next = tick(before.cursor, { ...note, meaning: "Private corrected" }, ...rest);
+    assert.equal(next.status, "changed");
+    assert.doesNotMatch(JSON.stringify(next), /Private/);
+  }
+});
+
+test("selected notebook context can abstain and ambiguous meanings withhold text", () => {
   const match = { id: "a".repeat(16) + "/" + "b".repeat(16), context: context.topic, term: context.ad_type,
     source: "synthetic", from: [], meaning: "Private example" };
   const second = { ...match, id: match.id.replaceAll("b", "c"), meaning: "Different example" };
@@ -57,10 +109,12 @@ test("selected notebook context can abstain; no automatic access or majority vot
   assert.throws(() => read("matched", match, match));
   assert.throws(() => read("matched", { ...match, context: "other" }));
   assert.throws(() => read("matched", { ...match, term: "catalog" }));
+  assert.equal(read("matched", { ...match, source: "meta-ads" }).advisory_text, match.meaning);
   for (const source of ["google", "tiktok-ads", "shopee_ads"]) {
-    assert.throws(() => read("matched", { ...match, source }));
+    assert.throws(() => read("matched", { ...match, source }), /notebook/);
   }
-  assert.throws(() => read("matched", { ...match, platform: "google" }));
+  // Unknown keys are refused, including a well-meant native platform label.
+  for (const platform of ["google", "meta"]) assert.throws(() => read("matched", { ...match, platform }), /notebook/);
   const summary = { ...match, source: "summary", from: [second.id] };
   const advice = read("matched", summary);
   assert.equal(advice.advisory_text, null);
@@ -228,12 +282,16 @@ test("algorithm sources must include a native primary publisher; bad dates and s
   const google = entries.find(c => c.platform === "google");
   const meta = entries.find(c => c.platform === "meta" && c.invalidation_scope);
   const source = google.sources[0];
+  for (const entry of [google, meta]) assert.deepEqual(validateChangelogEntry(entry), []);
+  // Announced changes carry their planned date, but nobody can verify them in the future.
+  assert.deepEqual(validateChangelogEntry({ ...google, effective_date: "2099-01-01", sources: [{ ...source, date: "2099-01-01" }] }), []);
   const invalid = [
     { sources: meta.sources }, { sources: [source, ...meta.sources] },
     { sources: [{ ...source, type: "secondary_press" }] },
     { sources: [{ ...source, platform: "tiktok" }] },
     { sources: [{ ...source, date: "2026-02-29" }] },
     { effective_date: "2026-02-31" }, { last_verified: "2026-13-01" },
+    { last_verified: "2099-01-01" },
     ...["https://developers.google.com.example.org/ads/release", "https://developers.google.com@www.facebook.com/business/",
       "https://developer.example.org/google-ads/test", "https://developers.google.com/maps/docs",
       "https://developers.google.com:8080/ads/docs", "https://[bad"].map(url => ({ sources: [{ ...source, url }] })),
@@ -290,6 +348,12 @@ test("registry rejects foreign tags, mismatched IDs and unregistered eras; loade
   assert.equal(loadExperiments(root, [], "google").errors.length, 0);
   assert.equal(loadChangelogs(root, "meta").errors.length, 1);
   assert.equal(loadExperiments(root, [], "meta").errors.length, 1);
+  const dir = path.join(root, "experiments", "google");
+  fs.mkdirSync(dir);
+  const row = validExperiment({ platform: "google", id: "exp-google-fixture", algorithm_era: "google:unreviewed" });
+  fs.writeFileSync(path.join(dir, row.id + ".json"), JSON.stringify(row));
+  assert.deepEqual(loadExperiments(root, undefined, "google").records.map(r => r.id), [row.id]);
+  assert.match(loadExperiments(root, [], "google").errors.join(), /not registered/);
 });
 
 test("CLI requires one platform and never borrows Meta defaults for empty platforms", () => {
@@ -308,7 +372,10 @@ test("CLI requires one platform and never borrows Meta defaults for empty platfo
       const items = cmd[0] === "learn" ? body.records : body;
       assert.ok(items.every(item => item.platform === platform));
       if (platform === "meta") assert.ok(items.length);
-      if (cmd[0] === "learn") assert.equal(body.platform, platform);
+      if (cmd[0] === "learn") {
+        assert.equal(body.platform, platform);
+        assert.ok(items.every(item => Array.isArray(item.review_reasons)));
+      }
       const all = loadChangelogs(KNOWLEDGE).entries;
       const corpus = cmd[0] === "learn" ? loadExperiments(KNOWLEDGE, all).records : all;
       assert.deepEqual(items.map(item => item.id).sort(), corpus.filter(item => item.platform === platform).map(item => item.id).sort());

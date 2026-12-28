@@ -33,7 +33,7 @@ when multiple profiles exist. `init --account act_ID --account-name 'Name'`
 inside that BM creates/reuses its canonical account folder; sync registers the
 same identity. BM assets are shared; temporary copies are opt-in and never
 auto-deleted. Human reports are Markdown; internal state/provenance stays JSON.
-Legacy `init name` selects the Documents root (or the selected BM root);
+Legacy `init name` selects the active Meta base (see `dotads-meta workspace status`) or the selected BM root;
 `init ./name` or an absolute path selects an explicit location. Read the [runtime guide](account-workspace-runtime.md) for
 account discovery, registry/snapshots, report rendering, local asset import and
 selected-project adoption. Preserve existing state and treat scaffold IDs as
@@ -65,7 +65,7 @@ has a local configuration mismatch.
 | Offline analysis | Use the selected authorized files and validate account/currency, measurement scope, order basis and relevant costs. Mixed-brand account costs are not universal. |
 | Local campaign preparation | Reuse existing workspace ownership/state. Validate and dry-run; show concrete target entities, budget units and expected effects. |
 | Account reads or live writes | Resolve the intended account and access scope; apply the existing SKILL/session gates. Available credentials are not blanket authorization. |
-| Five-window account history | Plan `history --account act_ID --plan` offline, then separately authorize reads or import selected period files. Account-timezone windows overlap; no automatic calls on pull, causal winners, learned-rule overwrite or spend changes. Partial/error/empty/zero evidence stays distinct. |
+| Four-window account history | Plan `history --account act_ID --plan` offline, then separately authorize reads or import selected period files. Account-timezone windows overlap; no automatic calls on pull, causal winners, learned-rule overwrite or spend changes. Partial/error/empty/zero evidence stays distinct. |
 | Reporting or managed import | Use scoped `sync`/`report`/`import-media`; inspect coverage and exact input provenance. A completed local scaffold/export import is not proof of authenticated API access. Scheduling, network resume and full operational cutover remain separate work. |
 
 The current read adapter uses the installed official SDK; it bypasses CLI

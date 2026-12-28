@@ -37,6 +37,11 @@ Platform CLIs:
   dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
 
 Umbrella subcommands:
+  intelligence --bm KEY|ID --account act_ID [--plan] [--json]
+      Check snapshot health, compare matched periods and shortlist experiments. Offline. See intelligence --help.
+  map [--bm KEY|ID [--account act_ID]] [--json]
+      AdsMap: local Meta index. Add --objects, --type TYPE, --find TEXT, --id ID or --related TYPE:ID.
+      Use map --help for the field guide. No credentials, writes or network.
   status
       Show installed platform CLIs, algorithm changelog counts, and empirical corpus summary.
   doctor
@@ -312,6 +317,14 @@ function cmdLearn(argv) {
 const [sub, ...rest] = process.argv.slice(2);
 if (!sub || sub === "help" || sub === "-h" || sub === "--help") usage(0);
 if (sub === "status") cmdStatus();
+else if (sub === "intelligence") {
+  const { runIntelligence } = await import("./_dotads-intelligence.mjs");
+  runIntelligence(rest, KNOWLEDGE);
+}
+else if (sub === "map") {
+  const { runMap } = await import("./_dotads-map.mjs");
+  runMap(rest);
+}
 else if (sub === "doctor") {
   const r = spawnSync(path.join(ROOT, "bin", "dotads-doctor"), rest, { stdio: "inherit" });
   process.exit(r.status ?? 1);
