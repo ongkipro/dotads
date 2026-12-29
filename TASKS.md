@@ -22,26 +22,29 @@ Updated: 2026-12-29
 - **Done when:** fixtures cover weighted metrics, missing/zero evidence, mismatched scopes, product ambiguity and dual targets; routed local checks, independent review and ledger checks pass.
 
 ### T-016: Move the private Meta workspace to ~/dotads/meta
-- **Done 2026-12-29.** Pushed to `main` in commit `1f2cb14`, independent review approved; the legacy source tree is retained until its owner removes it.
+- **Done 2026-12-29.** Pushed to `main` in commit `1f2cb14`, independent review approved. The migration never deletes originals; the legacy tree is no longer present on the owner's workstation (checked 2026-12-29).
 - **REQ-10 / R3.** Fresh devices use private platform roots. Keep explicit overrides and legacy workspaces; never auto-merge, delete or upload. Require a separate opt-in copy, integrity and identity checks before publication. Fail closed on conflicts, unsafe links or active writers.
 - **AdsMap:** agents and operators can resolve an exact pair, search saved objects, follow typed references and check snapshot freshness without credentials, broad account reads or a stale duplicate index.
 - **BM identity:** support one token per BM, explicit GET-only discovery and name preview, and local persistence of confirmed names without moving existing folders. Never infer membership from a node name lookup.
 - **Done when:** synthetic install, legacy, conflict, rerun, integrity and safety cases pass; independent migration review and separate operator approval precede private data transfer.
 
 ### T-015: Verify native citations and evidence eligibility
+- **Done 2026-12-29.** Merged to `main` in commit `db1b451`; review findings closed in `bf3c318`, CI run 52381340264 passed.
 - **Primary requirement:** REQ-09. Done when seeded cards still load, mixed publishers and malformed scope inputs fail, derived advice is withheld, review-only cards are separated, and cursor tests distinguish corrections from reordering.
 - **Verified offline:** all 112 cross-platform citation swaps in the 15-entry registry rejected. Isolated dotmemory synthesis from a Google parent to a Meta topic withheld advisory text. Reordered JSON produced an unchanged heartbeat. Lint, 15 analyst, 7 Google, 87 Node, 38 provider tests, both Meta shell suites, skill check and codemap passed. Publisher checks are structural, not live verification.
 
 ### T-014: Isolate learning by delivery platform
+- **Done 2026-12-29.** Merged to `main` in commit `db1b451`; review findings closed in `bf3c318`, CI run 52381340264 passed.
 - **Primary requirement:** REQ-08. Done when CLI and synthetic matrix tests prove all registered platforms reject foreign evidence and do not inherit Meta diagnostics or thresholds.
 - **Verified offline:** all 20 directed foreign citation transfers refused across five registered platforms. Same commercial context returned three untyped merchant references on Meta alone. Full checks passed: 15 analyst, 7 Google, 84 Node and 38 provider tests, both Meta shell suites, lint, dotads skill and codemap. No live pilot or deployment.
 
 ### T-013: Monitor local evidence for AI review
+- **Done 2026-12-29.** Merged to `main` in commit `db1b451`; review findings closed in `bf3c318`, CI run 52381340264 passed.
 - **Primary requirement:** REQ-07. Done when synthetic CLI and workspace tests prove bounded repeat, replay suppression, changed evidence, account-local lag rollover, unavailable coverage and scope refusal without provider calls.
-- **Verified in the worktree:** 14 analyst, 7 Google, 81 Node and 38 provider tests passed, plus Meta shell suites, lint, both edited skill checks and codemap. Synthetic replay TH → TH → ID emitted changed → unchanged → changed. Cadence tested with an injected timer, not an installed job.
+- **Verified before merge:** 14 analyst, 7 Google, 81 Node and 38 provider tests passed, plus Meta shell suites, lint, both edited skill checks and codemap. Synthetic replay TH → TH → ID emitted changed → unchanged → changed. Cadence tested with an injected timer, not an installed job.
 - **Independent review of pre-monitor code:** changes required. Reproduced and fixed the false negative with rising frequency and a missing rate, and the acceptance of a component larger than its declared total. Regression checks pass. No independent approval of the subsequent delta implied.
 
-**T-007 through T-011 — verified offline in the feature worktree.** `npm run lint` and `npm test` passed (13 analyst, 7 Google, 78 Node tests and both Meta shell suites). Separately, 38 provider tests passed via `~/.local/share/pipx/venvs/meta-ads/bin/python tests/_dotads-meta-provider-test.py`. An isolated copy of mind.py with synthetic notes produced unknown, matched and ambiguous results as expected. README examples: TH returned no matches; ID returned three untyped merchant references for review. No live pilot or rollout.
+**T-007 through T-011 — done 2026-12-29.** Merged to `main` in commit `db1b451`, CI run 52381340264 passed. Verified offline before merge: `npm run lint` and `npm test` passed (13 analyst, 7 Google, 78 Node tests and both Meta shell suites). Separately, 38 provider tests passed via `~/.local/share/pipx/venvs/meta-ads/bin/python tests/_dotads-meta-provider-test.py`. An isolated copy of mind.py with synthetic notes produced unknown, matched and ambiguous results as expected. README examples: TH returned no matches; ID returned three untyped merchant references for review. No live pilot or rollout.
 
 ### T-011: Summarize account history and pending experiments
 - **Primary requirement:** REQ-05. Integration lane. Done when `node --test tests/_dotads-workspace-test.mjs` proves scoped reads, outcome matching and wrong-account refusal.
