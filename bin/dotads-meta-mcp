@@ -17,6 +17,7 @@
  * Test hook: DOTADS_MCP_URL may point to a loopback URL only (mock server).
  */
 import fs from "node:fs";
+import { assertOperational } from "./_dotads-center.mjs";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 
@@ -117,6 +118,11 @@ async function duplicate(tok, f) {
 
 const { cmd, flags } = parse(process.argv.slice(2));
 if (!cmd || cmd === "--help" || cmd === "help") { process.stdout.write(fs.readFileSync(new URL(import.meta.url), "utf8").split("*/")[0].split("\n").slice(2).map((l) => l.replace(/^ \* ?/, "")).join("\n") + "\n"); process.exit(0); }
+if (cmd === "duplicate") {
+  // Source/destination object ownership is not proven by --account.
+  try { assertOperational(); }
+  catch { die("Learning-only or unverifiable account; duplicate blocked."); }
+}
 const tok = token(flags);
 
 if (cmd === "tools") {

@@ -121,7 +121,7 @@ def date_value(value):
 
 def validate(request):
     require(isinstance(request, dict), "Request must be a JSON object.")
-    if request.get("operation") == "business":
+    if request.get("operation") in ("business", "business_accounts"):
         require(set(request) == {"operation", "business_id"} and isinstance(request["business_id"], str)
                 and re.fullmatch(r"[1-9][0-9]{0,31}", request["business_id"]),
                 "Name refresh requires a previously selected numeric business ID.")
@@ -219,7 +219,7 @@ def utc_now():
 
 def planned_scope(request):
     """Canonical scope from a validated request; no SDK or environment access."""
-    if request["operation"] in ("business", "businesses", "accounts", "resolve_entities"):
+    if request["operation"] in ("business", "business_accounts", "businesses", "accounts", "resolve_entities"):
         return {}
     scope = {key: copy.deepcopy(request[key]) for key in
              ("since", "until", "levels", "breakdowns", "attribution", "action_report_time")}
@@ -835,7 +835,23 @@ def run(request, api=None, sdk_version=None, sleep=time.sleep):
         api, sdk_version = create_api()
     source = {"kind": "META_BUSINESS_SDK", "sdk_version": sdk_version,
               "api_version": api._api_version, "effective_api_version": None, "started_at": started}
-    if request["operation"] == "business":
+    if request["operation"] == "business_accounts":
+        # /me/adaccounts is not proof of a relationship with a specific business.
+        business_id = request["business_id"]
+        response = {"business_id": business_id, "source": source, "accounts": []}
+        for edge in ("owned_ad_accounts", "client_ad_accounts"):
+            page = paginate(api, (business_id, edge), {"fields": list(ACCOUNT_FIELDS), "limit": PAGE_SIZE},
+                            100, "accounts", sleep=sleep)
+            if page["errors"] or page["status"] != "complete" or not page["pagination_exhausted"]:
+                details = next((e for e in page["errors"] if e.get("http_status") == 403 or
+                                e.get("api_code") in (10, 200)), {})
+                raise ProviderError("API_ERROR", "Incomplete business membership.",
+                                    rate_limited=any(e.get("rate_limited") for e in page["errors"]),
+                                    **{k: details[k] for k in ("http_status", "api_code") if k in details})
+            response["accounts"].extend({"id": row["id"], "relationship": edge,
+                                         "status": row.get("account_status")} for row in page["rows"])
+        response["complete"] = True
+    elif request["operation"] == "business":
         # Name refresh for a declared ID only. A Graph node lookup is not proof of membership.
         business_id = request["business_id"]
         row = api_get(api, (business_id,), {"fields": ["id", "name"]}, sleep)

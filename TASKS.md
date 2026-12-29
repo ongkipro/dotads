@@ -6,6 +6,33 @@ Updated: 2026-12-29
 
 [Learning PRD](PRD.md) · [Research](RESEARCH.md) · [Parallel contracts](PLAN.md). Use synthetic evidence only. No live access.
 
+### T-019: Isolate research-only Meta accounts
+- **Primary requirement:** REQ-13 · R3. Guard enrollment, operational selectors, deploy, passthrough and duplicate. Done when synthetic CLI tests prove exact offline lookup and denial before remote writes, including wrong BM, conflicting IDs and malformed state. Independent review before activation.
+
+### T-020: Collect one scoped account per step
+- **Primary requirement:** REQ-14 · R3. Depends on T-019. Done when fake provider tests cover ordering, explicit target, complete/empty/partial/denied/throttled, replay and recovery with private revision links. No live CI calls.
+
+### T-021: Define platform evidence and import fixtures
+- **Primary requirement:** REQ-15. Depends on T-019. Done when per-platform fixtures preserve native fields and units, reject scope drift and distinguish redaction, missing and zero. Reconcile mismatched levels without invented allocations.
+
+### T-022: Render deep, reproducible account notebooks
+- **Primary requirement:** REQ-16. Depends on T-021. Done when golden fixtures reproduce weighted metrics, explain missing inputs, separate CPAS and native outcomes, and abstain on profit without economics.
+
+### T-023: Test creative claims and counterexamples
+- **Primary requirement:** REQ-17. Depends on T-022. Done when a publisher-mix reversal, unseen video, unequal delivery, changing attribution and a conflicting time window survive rendering without a false winner.
+
+### T-024: Expire stale guidance and flag era changes
+- **Primary requirement:** REQ-18. Extend the existing registry/watch and monitor. Done when simulated corrections change affected cursors, duplicate origins count once and unavailable or overdue sources cannot support current advice. Separate from T-012 scheduling.
+
+### T-025: Link pattern briefs to reproducible evidence
+- **Primary requirement:** REQ-19. Depends on T-023 and T-024. Done when negative and inconclusive cases remain visible, repeated ads do not establish independent replication, and incompatible scopes yield no transfer or pooled outcomes.
+
+### T-026: Gate each additional connector
+- **Primary requirement:** REQ-20. Depends on T-021. Done when the capability matrix and synthetic readiness checks block unsupported live reads, PII, secret-bearing inputs, revoked scopes and cross-platform fallback. Google and TikTok import first; other adapters and live pilots require separate approval.
+
+### T-027: Separate global intelligence from account applicability
+- **Primary requirement:** REQ-21. Reuse platform-bound recall. Done when global mode rejects private input, account mode requires an exact pair, conflicting local evidence is withheld only in that context, and no output grants spend authority. Account contribution remains a separate reviewed action.
+
 ### T-012: Gate future scheduled observations
 - **Primary requirement:** REQ-06 (deferred). Blocked by explicit source rights, selected accounts and cadence. Done when a future sandbox job proves unauthorized scopes make zero requests, approved deltas are idempotent and missed windows stay unknown.
 

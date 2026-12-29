@@ -182,6 +182,33 @@ class ProviderTests(unittest.TestCase):
             with self.assertRaises(provider.ProviderError):
                 provider.plan(invalid)
 
+    def test_research_membership_uses_both_business_edges_not_token_visibility(self):
+        req = {"operation": "business_accounts", "business_id": "12"}
+        other = {**ACCOUNT, "id": "act_456", "account_id": "456", "account_status": 2}
+        routes = {"12/owned_ad_accounts": [{"data": [ACCOUNT]}],
+                  "12/client_ad_accounts": [{"data": [other]}]}
+        result = self.collect(routes, req)
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["accounts"][1], {"id": "act_456", "status": 2,
+                                                 "relationship": "client_ad_accounts"})
+        self.assertNotIn("name", result["accounts"][0])
+        with self.assertRaises(provider.ProviderError):
+            provider.validate({**req, "business_id": "me"})
+        with self.assertRaises(provider.ProviderError):
+            self.collect({"12/owned_ad_accounts": [{"data": [ACCOUNT, ACCOUNT]}]}, req)
+
+    def test_research_membership_keeps_denial_and_throttle(self):
+        for code, status in [(200, 403), (17, 429)]:
+            denied = HTTPResponse({"error": {"code": code, "message": TOKEN}}, status)
+            with self.assertRaises(provider.ProviderError) as caught:
+                self.collect({"12/owned_ad_accounts": [denied]},
+                             {"operation": "business_accounts", "business_id": "12"})
+            detail = caught.exception.detail
+            self.assertEqual(detail["rate_limited"], status == 429)
+            if status == 403:
+                self.assertEqual((detail["api_code"], detail["http_status"]), (200, 403))
+            self.assertNotIn(TOKEN, json.dumps(detail))
+
     def test_accounts_paginate_using_cursor_without_following_next_url(self):
         other = {**ACCOUNT, "id": "act_456", "account_id": "456"}
         result = self.collect({"me/adaccounts": [

@@ -37,6 +37,10 @@ Platform CLIs:
   dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
 
 Umbrella subcommands:
+  intelligence global < context.json
+      Read platform-specific shared evidence only; never open account files.
+  intelligence account --bm ID --account act_ID [--research] < context.json
+      Private account applicability overlay. Local conflicts withhold global hypotheses.
   intelligence --bm KEY|ID --account act_ID [--plan] [--json]
       Check snapshot health, compare matched periods and shortlist experiments. Offline. See intelligence --help.
   map [--bm KEY|ID [--account act_ID]] [--json]
@@ -179,17 +183,19 @@ async function cmdChangelog(argv) {
   process.exit(2);
 }
 
-async function cmdRecall(args, watching) {
+async function cmdRecall(args, watching, brief) {
   try {
     const { parseArgs } = await import('node:util');
     const { recall } = await import('../packages/learning/recall.mjs');
-    const { values, tokens } = parseArgs({ args, options: {
+    const { values, tokens } = parseArgs({ args, options: brief === 'global' ? {} : brief === 'account' ? {
+      bm:{type:'string'}, account:{type:'string'}, research:{type:'boolean'}
+    } : {
       root: { type: 'string' }, 'bm-id': { type: 'string' }, account: { type: 'string' },
       ...(watching ? { runs: { type: 'string' }, 'interval-seconds': { type: 'string' }, after: { type: 'string' } } : {}),
     }, tokens: true });
     if (tokens.length !== Object.keys(values).length) throw new Error();
     let selection;
-    if (['root', 'bm-id', 'account'].some(key => Object.hasOwn(values, key))) {
+    if (!brief && ['root', 'bm-id', 'account'].some(key => Object.hasOwn(values, key))) {
       if (!values.root?.trim() || !/^\d+$/.test(values['bm-id']) ||
           !/^act_\d+$/.test(values.account)) throw new Error();
       selection = { root: path.resolve(values.root), bm: values['bm-id'], account: values.account };
@@ -213,7 +219,10 @@ async function cmdRecall(args, watching) {
       if (cl.errors.length || exp.errors.length) throw new Error();
       return [exp.records, cl.entries];
     }
-    if (watching) {
+    if (brief) {
+      const { intelligenceBrief } = await import('./_dotads-brief.mjs');
+      console.log(JSON.stringify(intelligenceBrief(packet, ...sources(), brief === 'account' ? values : undefined), null, 2));
+    } else if (watching) {
       const { monitor, monitorTick } = await import('../packages/learning/monitor.mjs');
       await monitor(values, after => monitorTick(packet, ...sources(), selection, after),
         event => console.log(JSON.stringify(event)));
@@ -317,6 +326,9 @@ function cmdLearn(argv) {
 const [sub, ...rest] = process.argv.slice(2);
 if (!sub || sub === "help" || sub === "-h" || sub === "--help") usage(0);
 if (sub === "status") cmdStatus();
+else if (sub === "intelligence" && ["global","account"].includes(rest[0])) {
+  await cmdRecall(rest.slice(1), false, rest[0]);
+}
 else if (sub === "intelligence") {
   const { runIntelligence } = await import("./_dotads-intelligence.mjs");
   runIntelligence(rest, KNOWLEDGE);

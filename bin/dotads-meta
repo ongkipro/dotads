@@ -30,6 +30,7 @@ import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs, isDeepStrictEqual } from "node:util";
 import * as workspace from "./_dotads-workspace.mjs";
+import { assertOperational, researchCommand } from "./_dotads-center.mjs";
 
 const DEFAULT_META_ADS_VERSION = "1.3.1";
 // Marketing API v24.0 support ends 2026-11-10; meta-ads 1.3.1 pins facebook-business 26.x (API v26.0).
@@ -472,6 +473,11 @@ Subcommands:
       Scaffold brand.json, campaigns/sample-campaign.json, media/, memory/, and .gitignore.
       Bare names remain supported for legacy campaign drafts.
 
+  research status --bm KEY --business-id ID
+  research enroll --bm KEY --business-id ID --accounts act_ID,... --since YYYY-MM-DD --until YYYY-MM-DD [--apply]
+  research step|skip --bm KEY --business-id ID --account act_ID --since YYYY-MM-DD --until YYYY-MM-DD [--resume] [--apply]
+      Isolated research only. Offline preview unless --apply. One approved account per step.
+
   accounts [--local] [--token-env <KEY>] [--timeout <sec>] [--json]
       Discover accessible accounts read-only, or list local account workspaces offline.
 
@@ -732,6 +738,7 @@ function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
   const python = providerPython();
   const provider = fileURLToPath(new URL("./_dotads-meta-provider.py", import.meta.url));
   const plan = providerPlan(request, tokenKey);
+  let rateLimited = false;
   try {
     const token = readSecretToken(tokenKey);
     const result = spawnSync(python, [provider], {
@@ -757,12 +764,17 @@ function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
       const detail = knownCode ? ` (${knownCode})` : "";
       const failure = new Error(`Meta SDK collection failed${detail}; inspect sanitized provider diagnostics and account access before retrying.`);
       failure.rateLimited = providerError?.rate_limited === true;
+      failure.accessDenied = providerError?.http_status === 403 || [10,200].includes(providerError?.api_code);
       if (knownCode) failure.providerErrorCode = knownCode;
       throw failure;
     }
     let data;
     try { data = JSON.parse(result.stdout); }
     catch { throw new Error("Meta SDK collector did not return a valid JSON envelope."); }
+    // Preserve throttling even if subsequent scope or collection validation rejects the payload.
+    rateLimited = data?.source?.rate_limited === true ||
+      [...Object.values(data?.resources ?? {}), ...(Array.isArray(data?.insights) ? data.insights : [])]
+        .some(q => Array.isArray(q?.errors) && q.errors.some(e => e?.rate_limited));
     if (["business", "businesses"].includes(request.operation) && JSON.stringify(data).includes(token))
       throw new Error("Credential material detected in BM response.");
     if (request.operation === "collect" && !isDeepStrictEqual(data.scope, plan.scope)) {
@@ -772,6 +784,7 @@ function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
     if (request.operation === "resolve_entities") validateResolvedEntitiesResponse(data, request.account_id);
     return data;
   } catch (error) {
+    if (rateLimited) error.rateLimited = true;
     if (plan.scope) error.collectionScope = plan.scope;
     throw error;
   }
@@ -779,6 +792,7 @@ function collectProvider(request, tokenKey, { timeoutSeconds } = {}) {
 
 function accountId(value) {
   if (typeof value !== "string" || !/^act_[0-9]+$/.test(value)) throw new Error("An explicit canonical --account act_<digits> is required.");
+  assertOperational(value);
   return value;
 }
 
@@ -3262,6 +3276,9 @@ function cmdDeploy(argv) {
     process.exit(1);
   }
 
+  assertOperational(validation.brand.ad_account_id);
+  // Hot swaps update an existing ad by object ID, independently of the declared account.
+  if (hotSwapCreative || validation.manifest.ads.some(ad => ad.hot_swap_creative)) assertOperational();
   const stateFile = path.join(validation.workspaceDir, ".meta-state.json");
   const releaseLock = apply ? acquireDeployLock(validation.workspaceDir) : () => {};
   let uncertainRemote = false;
@@ -4893,6 +4910,18 @@ function main() {
       process.exitCode = result.status ?? 1;
       return;
     }
+    if (sub === "research") {
+      const result = researchCommand(rest, (key, id) => {
+        const profile = readBMProfiles().find(p => p.key === key);
+        if (!profile?.available || profile.id !== id) throw Error("Research BM binding mismatch.");
+        selectedBM = profile;
+        return request => collectProvider(request, profile.token_env);
+      });
+      console.log(JSON.stringify(result));
+      if (result.blocked) process.exitCode = 1;
+      return;
+    }
+    if (sub === "run") assertOperational(); // passthrough may target objects without an account ID
     const configured = configureBM(sub, rest);
     if (configured?.rest) rest = configured.rest;
     switch (sub) {

@@ -2,6 +2,35 @@
 
 Multi-platform performance advertising CLI family, primary-sourced platform algorithm ledger, and collective anti-bias empirical learning repository in the `dot*` ecosystem.
 
+## Learning Center (research only)
+
+See [requirements and platform coverage](PRD.md#learning-center--requirements-delta--2026-12-29) and [acceptance tasks](TASKS.md). A registry, public changelog or import is not an account connector. No Google, TikTok, Pinterest or Shopee live collection is enabled here.
+
+Meta pilot: use the matching checkout for **all** DotAds entrypoints. Only the current private root is supported. Use a read-only Meta credential where available. The local guard is not an API permission boundary: older checkouts, other devices, the native CLI and external tools do not honor it. Do not use those routes to manage research accounts. Do not run enrollment concurrently with operational writes. Never commit the queue, reports or identities.
+
+```sh
+# Synthetic IDs only. Enrollment and step are offline previews without --apply.
+dotads-meta research enroll --bm DEMO --business-id 12 --accounts act_123,act_456 --since 2026-09-01 --until 2026-09-30
+dotads-meta research status --bm DEMO --business-id 12
+dotads map --research --bm 12 --account act_123 --json
+dotads-meta research step --bm DEMO --business-id 12 --account act_123 --since 2026-09-01 --until 2026-09-30
+```
+
+With explicit approval, repeat enrollment with `--apply` to verify owned/client membership and create a private queue (up to 100 IDs, disabled first within a batch). No operational account may be selected. Check status for the next exact ID and dates, resolve the research map and preview that step. Only then use `--apply` for one bounded read. Membership is checked again. The provider requests visible non-deleted inventory and four Insights levels, conversion time, 7-day click. This is a date range, not a lifetime or CPAS segment read. Review snapshot status and the pinned Markdown report manually before advancing. No scheduled jobs or automatic promotion.
+
+`~/dotads/meta/.learning/queue.json` tracks attempts and reports relative to each mapped account. Empty means no returned Insights rows, not zero spend. Failed, partial, denied or throttled attempts block progression. After investigation and cooldown explicitly retry the same step with `--resume --apply`; use `research skip` with the same selectors and dates and `--apply` to record a gap for denied, failed or partial reads only. Reconcile stale locks, interrupted provisioning, incomplete registries or identity conflicts with the owner; never remove a registry to unblock execution. Completed date ranges cannot be silently replayed. New dates require new enrollment.
+
+While the guard is active, deployment rejects research IDs. Raw `dotads-meta run`, MCP duplication and creative hot swaps are blocked for **all** accounts because an object ID alone does not establish ownership. Typed creation for non-research accounts still requires the usual approvals. No automatic promotion or deregistration.
+
+Recovery: stop all writers. Inspect the local `.research.lock` PID and start time with the owner; never infer a stale lock from age alone. If a process died, obtain permission to preserve a private copy and reconcile the lock. A missing or corrupt queue inside an existing `.learning` directory blocks both status and execution. Restore only a verified matching backup with owner approval. For interrupted first enrollment without a backup, quarantine the entire partial directory privately only after confirming no prior registration or reports existed, then reverify scope and repeat the original approved enrollment before allowing any writes. If the queue exists but account provisioning is incomplete, preserve it and reconcile the missing identity with the owner; do not hand-edit checksums. Once intact, preview the exact running step with `--resume`. Neither `integrity` nor `throttled` may be skipped. A subsequent timeout or denial does not clear `identity_hold`. Resolve the cause and confirm the same identity before retrying; the queue releases the hold only after revalidating membership and the scoped response, publishing the snapshot and report, and checking for integrity errors.
+
+### Account → Learning Center → global Intelligence
+
+1. **Account learning** stays in one private workspace. Capture source revisions, exceptions, control, threshold, lag and outcome there. Do not upload account memory. A research report alone is not a verified experiment outcome.
+2. **Learning Center** uses the shared `knowledge/experiments/<platform>` and algorithm registry. To propose a reusable lesson, manually produce a de-identified, banded experiment card and run `dotads learn contribute candidate.json --dry-run`. Check source rights, applicability, privacy and counterevidence. A dry run validates structure, not approval. Only submit an owner-approved candidate for review. Keep unpublished drafts outside the shared corpus; local files in that corpus are read even before a commit.
+3. **DotAds Intelligence** is one global engine with strict platform and context filters. Use the complete [offline recall](#offline-recall) context without notebook or research fields. `dotads intelligence global < context.json` reads no accounts. A device receives shared cards by updating the reviewed repository, never by syncing private workspaces.
+4. **Private application:** `dotads intelligence account --bm 12 --account act_123 < context.json` adds only the explicitly mapped Meta account (add `--research` for the isolated registry). A missing match is not agreement. To record a comparison in this request only, add `local_review` with exact `bm` (string), `account`, `context` (same full context without the review) and `checks`, each containing a current `card` ID, a verified account `outcome` ID from `local.outcome_refs`, and operator `position` (`consistent`, `conflict` or `uncertain`). A conflict or uncertainty moves that card to review in this private output only. Outcome bytes are checked, not their interpretation. No classification is inferred from free text, saved automatically or sent back to the center. No mode grants spend authority.
+
 ## Source navigation
 
 Start with [CODEMAP.md](CODEMAP.md) or `codemap --find "CPAS"` from this

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import test from 'node:test';
 import { assess } from '../bin/_dotads-intelligence.mjs';
+import { intelligenceBrief } from '../bin/_dotads-brief.mjs';
+import { assertOperational, researchCommand, researchMap } from '../bin/_dotads-center.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
@@ -10,7 +12,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { monitorTick } from '../packages/learning/monitor.mjs';
 import { accountBrief } from '../packages/learning/recall.mjs';
-import { ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, applyScopedCoverage, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
+import { canonical, ensureRoot, saveSnapshot, renderReport, importMedia, listLocalAccounts, validateCollection, applyScopedCoverage, recordFailure, planAdoption, registerExisting, prepareAccount, ensureBMAssets, accountContext, planHistory, validateHistoryCollection, publishHistory, listLearning, recordLearning, exportLearning, importLearning, commerceInsight, refreshLearning } from '../bin/_dotads-workspace.mjs';
 
 function fixture(t) {
   const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'dotads-workspace-test-')));
@@ -397,6 +399,158 @@ test('Intelligence CLI pins and auto-matches within one account, never opens adj
   assert.notEqual(run(...args).status,0);
 });
 
+function center(t) {
+  const {temporary} = fixture(t);
+  t.mock.method(os,'homedir',() => temporary);
+  const root = path.join(temporary,'dotads/meta');
+  const bm = path.join(root,'Demo (12)');
+  ensureRoot(bm);
+  fs.writeFileSync(path.join(bm,'bm.json'),JSON.stringify({schema_version:1,key:'DEMO',id:'12',name:'Demo'}));
+  prepareAccount(bm,'act_789','Existing');
+  const env = {HOME:temporary,PATH:process.env.PATH};
+  const cli = (name,...args) => spawnSync(process.execPath,[fileURLToPath(new URL('../bin/'+name,import.meta.url)),...args],{env,encoding:'utf8'});
+  const args = ['--bm','DEMO','--business-id','12'];
+  const dates = ['--since','2026-09-01','--until','2026-09-30'];
+  const enroll = ['enroll',...args,'--accounts','act_456,act_123',...dates];
+  const step = ['step',...args,'--account','act_123',...dates];
+  const members = [{id:'act_456',status:1,relationship:'client_ad_accounts'},{id:'act_123',status:2,relationship:'owned_ad_accounts'}];
+  let calls=0;
+  const run = (argv,handler=()=>{throw Error('unexpected collection');}) => researchCommand(argv,(key,id) => {
+    assert.equal(key,'DEMO');assert.equal(id,'12');calls++;
+    return req => req.operation==='business_accounts' ? {complete:true,business_id:'12',accounts:members} : handler(req);
+  });
+  return {root,bm,cli,run,enroll,step,members,status:()=>run(['status',...args]),calls:()=>calls};
+}
+function researchFixture(req) {
+  const payload=historyCollection(req);
+  payload.scope.attribution=req.attribution;
+  for (const item of payload.insights) item.query.attribution=req.attribution;
+  return payload;
+}
+test('Learning Center isolates operational selection and rejects unscoped or misbound commands', t => {
+  const {root,bm,cli,run,enroll,step,status,calls}=center(t);
+  assert.equal(run(enroll).preview,true);
+  assert.throws(()=>run([...enroll,'--apply','--accounts','act_789']));
+  assert.throws(()=>run(enroll.map(x=>x==='act_456,act_123'?'act_789':x)));
+  assert.equal(calls(),0);
+  assert.equal(run([...enroll,'--apply']).next,'act_123');
+  assert.equal(status().rows.length,2);
+  assert.deepEqual(listLocalAccounts(bm).map(r=>r.id),['act_789']);
+  assert.equal(researchMap('12','act_123').research_only,true);
+  assert.throws(()=>researchMap('13','act_123'));
+  assert.throws(()=>researchMap('12','act_789'));
+  assert.throws(()=>run([...step.map(x=>x==='act_123'?'act_456':x),'--apply']));
+  assert.throws(()=>run([...step.map(x=>x==='2026-09-01'?'2026-09-02':x),'--apply']));
+  assert.equal(calls(),1);
+  const pair=['--bm','12','--account','act_123','--json'];
+  assert.notEqual(cli('dotads','map',...pair).status,0);
+  assert.equal(JSON.parse(cli('dotads','map','--research',...pair).stdout).research_only,true);
+  assert.doesNotThrow(()=>assertOperational('act_789'));
+  for(const id of ['act_123','act_0123',undefined]) assert.throws(()=>assertOperational(id),/Learning-only/);
+  assert.match(cli('dotads-meta','run','--','ads','campaign','create').stderr,/Learning-only/);
+  assert.match(cli('dotads-meta-mcp','duplicate','--account','123','--apply').stderr,/Learning-only/);
+  assert.match(cli('dotads-meta-mcp','duplicate','--account','789','--type','ad','--source','321','--apply').stderr,/Learning-only/);
+  const q=path.join(root,'.learning/queue.json');
+  const valid=fs.readFileSync(q,'utf8');
+  fs.writeFileSync(q,valid.replace('act_123','act_999'));
+  assert.throws(()=>assertOperational('act_123'));
+  fs.renameSync(q,q+'.old');assert.throws(()=>assertOperational('act_123'));
+  fs.symlinkSync(q+'.old',q);
+  assert.throws(()=>assertOperational('act_789'),/symlink/);
+});
+test('Learning Center checkpoints throttle, requires explicit resume and pins a report without replay', t => {
+  const {run,enroll,step,status,calls}=center(t);run([...enroll,'--apply']);
+  const apply=[...step,'--apply'];
+  assert.equal(run(apply,()=>{throw Object.assign(Error('sensitive detail'),{rateLimited:true});}).state,'throttled');
+  assert.throws(()=>run(apply));assert.throws(()=>run(['skip',...apply.slice(1)]));
+  const done=run([...apply,'--resume'],researchFixture);
+  assert.equal(done.state,'complete');assert.equal(done.history[0].state,'throttled');
+  assert.match(done.report,/REPORT.md$/);
+  assert.ok(fs.existsSync(path.join(researchMap('12','act_123').businesses[0].accounts[0].directory,done.report)));
+  assert.equal(status().next,'act_456');assert.throws(()=>run(apply));assert.equal(calls(),3);
+  assert.doesNotMatch(JSON.stringify(status()),/sensitive detail/);
+});
+test('Learning Center distinguishes incomplete, missing, rejected, and empty evidence', t => {
+  const {run,enroll,step,status,members}=center(t);
+  const entry=members.pop();assert.throws(()=>run([...enroll,'--apply']));members.push(entry);
+  run([...enroll,'--apply']);const apply=[...step,'--apply'];const retry=[...apply,'--resume'];
+  members.pop();assert.equal(run(apply).state,'integrity');members.push(entry);
+  const skip=['skip',...apply.slice(1)];assert.throws(()=>run(skip));
+  assert.equal(run(retry,()=>({source:{rate_limited:true}})).state,'throttled');assert.throws(()=>run(skip));
+  assert.equal(run(retry,req=>{const p=researchFixture(req);p.account.id='act_456';return p;}).state,'integrity');assert.throws(()=>run(skip));
+  const throttle=()=>()=>({source:{rate_limited:true}});
+  assert.equal(researchCommand(retry,throttle).state,'throttled');assert.throws(()=>run(skip));
+  assert.equal(run(retry,()=>{throw Object.assign(Error(),{accessDenied:true});}).state,'denied');
+  assert.throws(()=>run(skip));
+  const partial=run(retry,req=>{const p=researchFixture(req);p.insights[0].coverage={status:'partial',pagination_exhausted:false};return p;});
+  assert.equal(partial.state,'partial');assert.equal(partial.identity_hold,false);
+  assert.equal(run(skip.slice(0,-1)).preview,true);
+  assert.equal(status().next,'act_123');
+  assert.equal(run(retry,req=>{const p=researchFixture(req);for (const q of p.insights) q.rows=[];return p;}).state,'empty');
+  assert.equal(status().next,'act_456');
+});
+
+test('Learning Center holds identity through a failed retry even when throttle masks a mismatch', t => {
+  const {run,enroll,step,status}=center(t);run([...enroll,'--apply']);
+  const apply=[...step,'--apply'], retry=[...apply,'--resume'], skip=['skip',...apply.slice(1)];
+  const mismatch=req=>{const p=researchFixture(req);p.account.id='act_456';return p;};
+  assert.equal(run(apply,mismatch).state,'integrity');
+  assert.equal(run(retry,()=>{throw Object.assign(Error(),{timedOut:true});}).state,'failed');
+  assert.throws(()=>run(skip));
+  assert.equal(run(retry,req=>{const p=mismatch(req);p.source.rate_limited=true;return p;}).state,'throttled');
+  assert.equal(run(retry,()=>{throw Object.assign(Error(),{accessDenied:true});}).state,'denied');
+  assert.throws(()=>run(skip));assert.equal(status().next,'act_123');
+  const verified=run(retry,researchFixture);
+  assert.equal(verified.state,'complete');assert.equal(verified.identity_hold,false);
+  assert.equal(status().next,'act_456');
+});
+
+test('Learning Center rejects torn roots, aliases and concurrent work before acquiring a provider', t => {
+  const {root,run,enroll,calls}=center(t);
+  const dir=path.join(root,'orphan');fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'accounts.json'),'{}');
+  assert.throws(()=>run([...enroll,'--apply']));
+  fs.renameSync(dir,path.join(path.dirname(root),'old'));
+  const link=path.join(root,'external');fs.symlinkSync(path.dirname(root),link);
+  assert.throws(()=>run([...enroll,'--apply']));fs.unlinkSync(link);
+  fs.writeFileSync(path.join(root,'.research.lock'),'stale');
+  assert.throws(()=>run([...enroll,'--apply']),/reconciliation/);assert.equal(calls(),0);
+});
+test('Learning Center CLI: fake SDK, replay, second window, old report and interrupted resume', t => {
+  const {root}=center(t);
+  const fixtureFile=path.join(root,'response.json'), fake=path.join(root,'fake-python');
+  fs.writeFileSync(fake,`#!/usr/bin/env node
+const fs=require('fs'),req=JSON.parse(fs.readFileSync(0,'utf8'));
+const data=JSON.parse(fs.readFileSync(process.env.FIXTURE,'utf8'));
+if(process.argv.includes('--plan')) console.log(JSON.stringify({scope:data.scope}));
+else if(req.operation==='business_accounts') console.log(JSON.stringify({business_id:'12',complete:true,accounts:[{id:'act_123',status:2,relationship:'owned_ad_accounts'}]}));
+else if(req.operation==='collect' && req.account_id==='act_123') console.log(JSON.stringify(data));
+else process.exit(1);`,{mode:0o700});
+  const env={HOME:path.dirname(path.dirname(root)),PATH:process.env.PATH,FIXTURE:fixtureFile,
+    DOTADS_META_PYTHON:fake,META_ACCESS_TOKEN_DEMO:'synthetic-only-test-value',META_BM_DEMO_ID:'12'};
+  const cmd=(action,since,...flags)=>{
+    const args=[action,'--bm','DEMO','--business-id','12',action==='step'?'--account':'--accounts','act_123','--since',since,'--until','2026-09-30','--apply',...flags];
+    return spawnSync(process.execPath,[fileURLToPath(new URL('../bin/dotads-meta',import.meta.url)),'research',...args],{env,encoding:'utf8'});
+  };
+  let oldReport,bytes;
+  for(const since of ['2026-09-01','2026-09-02']) {
+    const payload=researchFixture({since,until:'2026-09-30',attribution:{action_attribution_windows:['7d_click']}});
+    fs.writeFileSync(fixtureFile,JSON.stringify(payload));
+    const added=cmd('enroll',since);assert.equal(added.status,0,added.stderr);
+    const retry=[];
+    if(oldReport){
+      const q=path.join(root,'.learning/queue.json'), data=JSON.parse(fs.readFileSync(q));
+      Object.assign(data.rows[1],{state:'running',started:'2026-10-01T00:00:00Z',attempts:1});
+      data.checksum=createHash('sha256').update(canonical(data.rows)).digest('hex');fs.writeFileSync(q,JSON.stringify(data));
+      assert.notEqual(cmd('step',since).status,0);retry.push('--resume');
+    }
+    const step=cmd('step',since,...retry);assert.equal(step.status,0,step.stderr+step.stdout);
+    const out=JSON.parse(step.stdout);assert.equal(out.state,'complete');
+    const f=path.join(researchMap('12','act_123').businesses[0].accounts[0].directory,out.report);
+    if(oldReport){assert.notEqual(f,oldReport);assert.deepEqual(fs.readFileSync(oldReport),bytes);}
+    oldReport=f;bytes=fs.readFileSync(f);assert.notEqual(cmd('step',since).status,0);
+  }
+});
+
 function historyCollection(period) {
   const payload = collection();
   payload.scope.since = period.since; payload.scope.until = period.until;
@@ -607,6 +761,31 @@ test('monitor uses latest scoped evidence, not a stale complete fallback or an i
   assert.notEqual(last.revision_id, broken.revision_id);
   fs.writeFileSync(last.observations_path, '{}');
   assert.throws(() => tick());
+});
+
+test('Global intelligence stays shared; a scoped local conflict withholds only that account’s card', t => {
+  const {bm:root}=center(t);
+  learnedHistory(root);
+  const target={bm:'12',account:'act_123'};
+  const context={platform:'meta',market:'US',currency:'USD',funnel:'web',objective:'OUTCOME_LEADS',event:'Lead',attribution:'click',ad_type:'paid',topic:'meta-us-web'};
+  const card={id:'exp-meta-demo',platform:'meta',freshness:'CURRENT',truth_basis:'backend_reconciled',evidence_tier:'E2',
+    stratum:{market_iso:'US',currency:'USD',funnel_type:'web',objective:'OUTCOME_LEADS',optimization_event:'Lead',attribution_window:'click',ad_type:'paid'},outcome:{verdict:'SUPPORTED'}};
+  const global=intelligenceBrief(context,[card],[]);
+  assert.equal(global.center.current.length,1);assert.equal(global.actions_authorized,false);assert.equal(global.local,undefined);
+  assert.equal(intelligenceBrief(context,[card],[],target).applicability[0].status,'unverified_locally');
+  const obs=listLearning(root,target.account).entries[0];
+  const hyp=followup(root,obs,'hypothesis',{prediction:'More',alternatives:'Season',falsification:'Lower'}).entry;
+  const exp=followup(root,hyp,'experiment',{change:'Copy',control:'Original',primary_metric:'Leads',event_mapping:'Lead',decision_threshold:'10%',duration:'7 days',rollback:'Stop',minimum_sample:100}).entry;
+  const outcome=followup(root,exp,'outcome',{observed_result:'Fewer',confounders:'Price',conclusion:'Conflict'}).entry;
+  const packet={...context,local_review:{...target,context,checks:[{card:card.id,outcome:outcome.id,position:'conflict'}]}};
+  const result=intelligenceBrief(packet,[card],[],target);
+  assert.equal(result.center.current.length,0);assert.deepEqual(result.center.review[0].reasons,['withhold_local_conflict']);
+  assert.throws(()=>intelligenceBrief(packet,[card],[]));
+  assert.throws(()=>intelligenceBrief({...packet,topic:'meta-other'},[card],[],target));
+  assert.throws(()=>intelligenceBrief(packet,[card],[],{...target,account:'act_789'}));
+  assert.throws(()=>intelligenceBrief({...context,notebook:{}},[card],[]));
+  assert.deepEqual(intelligenceBrief(context,[card],[]),global);
+  assert.doesNotMatch(JSON.stringify(global),/act_123|learning_|Fewer/);
 });
 
 test('account brief pins BM and currency and only closes experiments with a linked outcome', t => {

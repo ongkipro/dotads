@@ -26,7 +26,7 @@ tests/*
 | Coverage pattern | Members |
 |---|---|
 | `*` | 18 |
-| `bin/*` | 11 |
+| `bin/*` | 13 |
 | `workspace/*` | 5 |
 | `packages/*/*` | 6 |
 | `skills/*/SKILL.md` | 3 |
@@ -57,6 +57,8 @@ workspace with the source-code tool.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
 - [dotads](bin/dotads): CLI dispatch, offline AdsMap selection, changelog list/check and learn query/recall/monitor/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
+- [Global and account briefs](bin/_dotads-brief.mjs): platform-bound shared evidence and private account applicability checks.
+- [Meta Learning Center](bin/_dotads-center.mjs): separate research registry, serial checkpoints, operational exclusions and scoped AdsMap lookup.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.
 - [Ads Intelligence](bin/_dotads-intelligence.mjs): account-scoped snapshot health, paired trends, observed product sets and experiment screens.

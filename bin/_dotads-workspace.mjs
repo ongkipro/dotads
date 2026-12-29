@@ -137,6 +137,9 @@ function atomic(target, value) {
   try { writeNew(temporary, typeof value === 'string' ? value : json(value)); fs.renameSync(temporary, target); syncDir(path.dirname(target)); }
   finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
+// Shared by the local research queue; the queue never receives credentials.
+export { atomic, contained, mkdir, noLinks, readJson, withLock, resolveAccount };
+
 function withLock(directory, name, run) {
   const target = path.join(directory, name);
   let fd;

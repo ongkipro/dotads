@@ -1,4 +1,5 @@
 import { parseArgs } from 'node:util';
+import { researchMap } from './_dotads-center.mjs';
 import { adsMap, mapSnapshot, mapRevisions } from './_dotads-workspace.mjs';
 
 const edges = { campaign: 'campaigns', adset: 'adsets', ad: 'ads', creative: 'creatives' };
@@ -14,6 +15,7 @@ const glossary = {
 };
 const usage = `AdsMap | offline Meta navigation
   dotads map [--bm KEY|ID [--account act_ID]] [--json]
+  dotads map --research --bm ID --account act_ID --json      isolated learning only
   dotads map --bm KEY --account act_ID --objects                 summary
   dotads map --bm KEY --account act_ID --type ad --find TEXT     search
   dotads map --bm KEY --account act_ID --type ad --id ID         exact record
@@ -28,7 +30,7 @@ const label = text => JSON.stringify(text).replace(/[\u007f-\u009f\u202a-\u202e\
 function options(argv) {
   const strings = ['bm', 'account', 'type', 'id', 'find', 'related', 'snapshot', 'limit', 'offset'];
   const spec = Object.fromEntries(strings.map(k => [k, { type: 'string', multiple: true }]));
-  const { values } = parseArgs({ args: argv, options: { ...spec, objects: { type: 'boolean' }, snapshots: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean' } } });
+  const { values } = parseArgs({ args: argv, options: { ...spec, research: { type: 'boolean' }, objects: { type: 'boolean' }, snapshots: { type: 'boolean' }, json: { type: 'boolean' }, help: { type: 'boolean' } } });
   for (const key of strings) if (values[key]) {
     if (values[key].length !== 1 || !values[key][0].trim()) throw Error();
     values[key] = values[key][0];
@@ -136,7 +138,7 @@ function search(account, opts) {
 }
 
 function printMap(map) {
-  console.log(`AdsMap | Meta | ${map.mode} | local only`);
+  console.log(`AdsMap | Meta | ${map.mode} | ${map.research_only ? "learning-only" : "local only"}`);
   for (const bm of map.businesses) {
     console.log(`${bm.key} | ${label(bm.name)} (${bm.id})`);
     for (const account of bm.accounts ?? []) {
@@ -176,7 +178,7 @@ export function runMap(argv) {
     return;
   }
   try {
-    const map = adsMap(opts.bm, opts.account);
+    const map = opts.research ? researchMap(opts.bm, opts.account) : adsMap(opts.bm, opts.account);
     if (opts.objects) map.inventory = search(map.businesses[0].accounts[0], opts);
     if (opts.json) console.log(JSON.stringify(map));
     else printMap(map);
