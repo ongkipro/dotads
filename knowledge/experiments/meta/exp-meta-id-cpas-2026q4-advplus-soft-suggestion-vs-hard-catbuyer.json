@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "exp-meta-id-cpas-2026q4-advplus-soft-suggestion-vs-hard-catbuyer",
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E2",
+  "truth_basis": "platform_attributed",
+  "period_month": "2026-12",
+  "period_start": "2026-12-21",
+  "period_end": "2026-12-27",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_merchant",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "20-80",
+    "ad_type": "merchant-cpas"
+  },
+  "hypothesis": {
+    "prediction": "Using Advantage+ audience with marketplace category buyers as a soft suggestion and excluding warm/buyer pools adds efficient cold CPAS conversions alongside a hard-targeted category-buyer campaign.",
+    "alternatives": "Advantage+ expands beyond marketplace-active shoppers into cheap, high-CTR curiosity clicks that fail to open the marketplace app or convert.",
+    "falsification": "The Advantage+ soft-suggestion campaign achieves >= 2.0 7d-click segment ROAS and >= 120% in-app content views per link click over 7 days."
+  },
+  "design": {
+    "control": "Hard-targeted marketplace category-buyer audience (advantage_audience=0), single video deep link to PDP",
+    "treatment": "Advantage+ audience (advantage_audience=1) with category-buyer + demographic soft suggestions and all warm/buyer pools excluded, single video deep link (1-1-2)",
+    "duration_days": 7,
+    "sample_events_band": "100-200",
+    "significant_edits_during_window": 0
+  },
+  "outcome": {
+    "verdict": "REFUTED",
+    "confounders": [
+      "Observational single-account comparison, not a randomized split test",
+      "Different creator videos ran in control vs treatment (testimonial winner vs alternative creator hooks)",
+      "Platform-attributed segment ROAS only; backend marketplace net margin not reconciled"
+    ],
+    "reusable_takeaway": "On cold merchant CPAS, Advantage+ with category buyers only as a soft suggestion generated ~3x lower CPM and ~6x higher CTR but collapsed in-app content views per click (~60% vs ~190%) and produced near-zero segment purchases (~0.2 ROAS vs ~3.0 on hard-targeted category buyers). Never judge cold CPAS expansion on cheap CPM or high CTR; verify in-app VC/click and 7d-click segment purchases."
+  }
+}

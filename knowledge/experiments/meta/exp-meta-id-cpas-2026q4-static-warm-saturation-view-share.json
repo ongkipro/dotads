@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 1,
+  "id": "exp-meta-id-cpas-2026q4-static-warm-saturation-view-share",
+  "platform": "meta",
+  "api_version": "v26.0",
+  "algorithm_era": "meta:2026q4-andromeda-gem",
+  "evidence_tier": "E2",
+  "truth_basis": "platform_attributed",
+  "period_month": "2026-12",
+  "period_start": "2026-12-21",
+  "period_end": "2026-12-29",
+  "stratum": {
+    "market_iso": "ID",
+    "currency": "IDR",
+    "funnel_type": "marketplace_cpas_merchant",
+    "objective": "OUTCOME_SALES",
+    "optimization_event": "PURCHASE",
+    "attribution_window": "7d_click_1d_view",
+    "aov_band_usd": "5-15",
+    "daily_spend_band_usd": "1-20",
+    "ad_type": "merchant-cpas"
+  },
+  "hypothesis": {
+    "prediction": "When static marketplace-shared shop warm audiences age past 30-40 days at fixed spend, 7-day frequency exceeds 4.0 and reported segment ROAS becomes dominated by 1d-view attribution rather than incremental click purchases.",
+    "alternatives": "Warm shop pools maintain strong click-through conversion regardless of audience snapshot age.",
+    "falsification": "A static warm audience older than 30 days sustains 7d frequency <= 3.5 and 7d-click segment ROAS >= 3.0 with majority click-attributed purchases over two consecutive weeks."
+  },
+  "design": {
+    "control": "Cold marketplace category-buyer campaign running concurrently in the same account (7d frequency ~1.3, >90% click-attributed purchases)",
+    "treatment": "Static marketplace shop-warm audience campaign (buyers, cart, visitors, followers snapshot >30d old) held at a fixed low daily budget",
+    "duration_days": 9,
+    "sample_events_band": "10-50",
+    "significant_edits_during_window": 0
+  },
+  "outcome": {
+    "verdict": "SUPPORTED",
+    "confounders": [
+      "Single creative ran in the warm campaign without creative rotation",
+      "Single-account observational evidence (E2), no conversion lift holdout",
+      "Platform-attributed segment metrics only; cross-campaign deduplication reduced combined account-level orders on overlapping days"
+    ],
+    "reusable_takeaway": "Static marketplace shop-warm audiences older than 30-40 days pushed 7d frequency above 4.0 with 65-75% of segment purchases attributed to 1d-view despite high headline ROAS (~4-7x). Treat static warm CPAS pools as capped fixed-cost spend, inspect account-level deduplicated results, and refresh static audiences via marketplace AdOps before scaling."
+  }
+}
