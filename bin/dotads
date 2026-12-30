@@ -37,6 +37,8 @@ Platform CLIs:
   dotads-tiktok       (Planned Phase 3) TikTok Business API v1.3 + Agentic Hub MCP
 
 Umbrella subcommands:
+  intelligence evidence --bm ID --account act_ID --snapshot ID [--previous ID] [--research]
+      Private Meta evidence JSON. Local snapshots only, no recommendations or writes.
   intelligence global < context.json
       Read platform-specific shared evidence only; never open account files.
   intelligence account --bm ID --account act_ID [--research] < context.json
@@ -326,6 +328,10 @@ function cmdLearn(argv) {
 const [sub, ...rest] = process.argv.slice(2);
 if (!sub || sub === "help" || sub === "-h" || sub === "--help") usage(0);
 if (sub === "status") cmdStatus();
+else if (sub === "intelligence" && rest[0] === "evidence") {
+  const { runEvidence } = await import('./_dotads-evidence.mjs');
+  runEvidence(rest.slice(1), KNOWLEDGE);
+}
 else if (sub === "intelligence" && ["global","account"].includes(rest[0])) {
   await cmdRecall(rest.slice(1), false, rest[0]);
 }

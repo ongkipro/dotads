@@ -792,6 +792,7 @@ for case in ('root-link', 'root-dangling', 'root-file', 'account-link', 'media-l
     report = documents / 'meta'
     external = h / 'other-data'
     external.mkdir(mode=0o755)
+    external.chmod(0o755)  # Fix the fixture baseline even under umask 077.
     (external / 'keep.txt').write_text('preserve')
     if case.startswith('root-'):
         if case == 'root-file': report.write_text('preserve')

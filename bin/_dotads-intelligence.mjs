@@ -60,7 +60,7 @@ function ranges(today, lag, pointers) {
 }
 
 // Maturity is measured when data was captured, not when the report is opened.
-function health(snapshot, account, today, now, lag) {
+export function health(snapshot, account, today, now, lag) {
   const { value, ...meta } = snapshot;
   const { scope, source } = value;
   const age = days(today, scope.until);

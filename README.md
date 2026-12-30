@@ -2,6 +2,44 @@
 
 Multi-platform performance advertising CLI family, primary-sourced platform algorithm ledger, and collective anti-bias empirical learning repository in the `dot*` ecosystem.
 
+## Private Meta delivery evidence
+
+Use the matching checkout and exact AdsMap selectors. For a completed research step use
+`--origin research` and its pinned snapshot. For a verified learning capture under a
+regular account use `--origin archive` and the capture checkpoint (not the operational pointer).
+
+```sh
+dotads-meta research delivery --bm DEMO --business-id 12 --account act_123 \
+  --origin research --since 2026-09-01 --until 2026-09-30 --snapshot SNAPSHOT_ID --slice setup
+```
+
+Default: offline preview and verification of previous file hashes. After approval,
+`--apply` writes one private supplement in the selected account's
+`learning/delivery-SNAPSHOT_ID/`. Setup reads only the pinned inventory.
+Other slices refresh BM membership then request one separate all-days ad-level view:
+placement (publisher platform × platform position), device (device platform), impression
+(impression device), audience (age × gender), country or region. Not every combination
+or metric is available. Do not pool views, infer intersections, impute missing purchases,
+or read setup as actual delivery. Empty means no rows returned. Creative links are
+inventory joins, not proof of a particular asset being shown.
+Stop on a hold. No replay of completed slices. Only the first throttled attempt
+permits one explicit `--resume --apply` after at least 65 minutes.
+For an older, undiagnosed placement integrity hold (no rows or data persisted),
+`--revalidate HELD_FINISHED_ISO --apply` is a separate, explicit reconciliation
+after 65 minutes, not a skip. Use the exact finish timestamp from the offline
+preview. Requires a verified setup on the same pin, fresh membership, complete
+nonempty matching delivery and the original integrity checks. The first attempt
+remains in the receipt. Failed revalidation stays blocked; no third attempt.
+New failures carry only a fixed diagnostic code, never an exception message.
+Meta silently shortens breakdown queries that start more than 13 months ago (observed
+2026-12-29). They are refused before any call. Pass `--breakdown-since YYYY-MM-DD` to
+request a later start within the pinned dates. All views in one supplement share that
+start, and it is written on each report. Never reconcile it with full-baseline totals.
+For a baseline collected with `--metric-profile cpas_v1`, repeat that flag. Purchases and
+value then come only from the CPAS catalog segment, never from ordinary purchases.
+A `date_window` failure also records row counts and the returned date bounds. It stays held.
+No operational pointer, global notebook or spending changes.
+
 ## Learning Center (research only)
 
 See [requirements and platform coverage](PRD.md#learning-center--requirements-delta--2026-12-29) and [acceptance tasks](TASKS.md). A registry, public changelog or import is not an account connector. No Google, TikTok, Pinterest or Shopee live collection is enabled here.
@@ -18,11 +56,19 @@ dotads-meta research step --bm DEMO --business-id 12 --account act_123 --since 2
 
 With explicit approval, repeat enrollment with `--apply` to verify owned/client membership and create a private queue (up to 100 IDs, disabled first within a batch). No operational account may be selected. Check status for the next exact ID and dates, resolve the research map and preview that step. Only then use `--apply` for one bounded read. Membership is checked again. The provider requests visible non-deleted inventory and four Insights levels, conversion time, 7-day click. This is a date range, not a lifetime or CPAS segment read. Review snapshot status and the pinned Markdown report manually before advancing. No scheduled jobs or automatic promotion.
 
-`~/dotads/meta/.learning/queue.json` tracks attempts and reports relative to each mapped account. Empty means no returned Insights rows, not zero spend. Failed, partial, denied or throttled attempts block progression. After investigation and cooldown explicitly retry the same step with `--resume --apply`; use `research skip` with the same selectors and dates and `--apply` to record a gap for denied, failed or partial reads only. Reconcile stale locks, interrupted provisioning, incomplete registries or identity conflicts with the owner; never remove a registry to unblock execution. Completed date ranges cannot be silently replayed. New dates require new enrollment.
+`~/dotads/meta/.learning/queue.json` tracks attempts and reports relative to each mapped account. Empty means no returned Insights rows, not zero spend. Failed, partial, denied or throttled attempts stay open for a later retry. They do not block other accounts, but a hold covers that account in every window. After investigation and cooldown explicitly retry the same step with `--resume --apply`; use `research skip` with the same selectors and dates and `--apply` to record a gap for denied, failed or partial reads only. Reconcile stale locks, interrupted provisioning, incomplete registries or identity conflicts with the owner; never remove a registry to unblock execution. Completed date ranges cannot be silently replayed. New dates require new enrollment.
 
 While the guard is active, deployment rejects research IDs. Raw `dotads-meta run`, MCP duplication and creative hot swaps are blocked for **all** accounts because an object ID alone does not establish ownership. Typed creation for non-research accounts still requires the usual approvals. No automatic promotion or deregistration.
 
 Recovery: stop all writers. Inspect the local `.research.lock` PID and start time with the owner; never infer a stale lock from age alone. If a process died, obtain permission to preserve a private copy and reconcile the lock. A missing or corrupt queue inside an existing `.learning` directory blocks both status and execution. Restore only a verified matching backup with owner approval. For interrupted first enrollment without a backup, quarantine the entire partial directory privately only after confirming no prior registration or reports existed, then reverify scope and repeat the original approved enrollment before allowing any writes. If the queue exists but account provisioning is incomplete, preserve it and reconcile the missing identity with the owner; do not hand-edit checksums. Once intact, preview the exact running step with `--resume`. Neither `integrity` nor `throttled` may be skipped. A subsequent timeout or denial does not clear `identity_hold`. Resolve the cause and confirm the same identity before retrying; the queue releases the hold only after revalidating membership and the scoped response, publishing the snapshot and report, and checking for integrity errors.
+
+### Isolated archive of existing registrations
+
+A throttled, failed, partial or denied account stays on record with any hold, and the queue moves on to the next account. Retry it later by naming that account with `research step --resume --apply`. An interrupted row, or one with an integrity conflict in any attempt, still stops the queue.
+
+For Shopee collaborative ads, add `--metric-profile cpas_v1` to `research step` or `research capture`. It also requests catalog-segment purchases and value. Ordinary purchases stay separate, and an account's first attempt fixes its profile. If the ordinary research collection is already finished, the same command adds one separate CPAS row and leaves the first row unchanged. A CPAS capture is stored in its own `capture-SINCE_UNTIL-cpas_v1` archive.
+
+`dotads-meta research census --bm KEY --business-id ID` previews locally. `--apply` reads owned/client membership counts only; it does not enroll new accounts. `dotads-meta research capture --bm KEY --business-id ID --account act_ID --since YYYY-MM-DD --until YYYY-MM-DD` previews an existing regular registration. With approved `--apply`, it verifies live membership then reads inventory and four Insights levels (conversion time, 7-day click) into that account's private `learning/capture-SINCE_UNTIL/` folder. No operational report pointer, research queue, ad or delivery changes. No status filter. An inventory snapshot is not historical settings or media content. Keep one account per BM at a time. Independent BM workers share API limits, not archives. A blocked state stops the affected lane. Inspect the checkpoint and immutable evidence; only the first throttled attempt permits a single `--resume --apply` after at least 65 minutes. Interrupted, denied, partial, or integrity failures require manual investigation. No automatic replay of success. Keep reports private.
 
 ### Account → Learning Center → global Intelligence
 
@@ -30,6 +76,16 @@ Recovery: stop all writers. Inspect the local `.research.lock` PID and start tim
 2. **Learning Center** uses the shared `knowledge/experiments/<platform>` and algorithm registry. To propose a reusable lesson, manually produce a de-identified, banded experiment card and run `dotads learn contribute candidate.json --dry-run`. Check source rights, applicability, privacy and counterevidence. A dry run validates structure, not approval. Only submit an owner-approved candidate for review. Keep unpublished drafts outside the shared corpus; local files in that corpus are read even before a commit.
 3. **DotAds Intelligence** is one global engine with strict platform and context filters. Use the complete [offline recall](#offline-recall) context without notebook or research fields. `dotads intelligence global < context.json` reads no accounts. A device receives shared cards by updating the reviewed repository, never by syncing private workspaces.
 4. **Private application:** `dotads intelligence account --bm 12 --account act_123 < context.json` adds only the explicitly mapped Meta account (add `--research` for the isolated registry). A missing match is not agreement. To record a comparison in this request only, add `local_review` with exact `bm` (string), `account`, `context` (same full context without the review) and `checks`, each containing a current `card` ID, a verified account `outcome` ID from `local.outcome_refs`, and operator `position` (`consistent`, `conflict` or `uncertain`). A conflict or uncertainty moves that card to review in this private output only. Outcome bytes are checked, not their interpretation. No classification is inferred from free text, saved automatically or sent back to the center. No mode grants spend authority.
+
+### Private Meta evidence notebook
+
+`dotads intelligence evidence --bm BM_ID --account act_ID --snapshot SNAPSHOT_ID [--previous OLDER_ID] [--research]` prints private JSON to stdout only. Add `--research` for the isolated registry. No live reads, writes, media downloads, contribution or operational actions. Keep output in the resolved private account; never paste it into external tools or the shared registry.
+
+- Every result pins a snapshot, content digest and capture context. Use the snapshot report for original setup and copy. Ad details join by exact ad, ad set and campaign. Capture-time metadata is not a revision history. Exact media reuse is not independent replication. Indonesian and English cue matches are literal mentions (including possible negations), not proof of an offer, motive or outcome.
+- Standard whole-period Meta queries only: conversion time, explicit `7d_click`, `omni_purchase`, no segment or purchase alias substitution. Empty and partial evidence is not zero. Deltas are matched ad sums minus the account totals; no residual allocation. Funnel events use literal `landing_page_view`, `add_to_cart` and `initiate_checkout` keys. Rates are fractions. No backend, profit, attribution equivalence across eras or lift inference.
+- IDR-only sensitivity screens select the two highest-spend qualifying ads per ad set at each combination of 50k/150k spend and 1/3/10 reported purchases per ad, requiring positive link CTR and known objective and goal. Higher CTR first; report CPA direction and ties. The sample changes, excludes non-converters and is delivery-selected. Never pool screens or treat thresholds as statistical proof.
+- `--previous` never pools periods. `comparison.blocked` explains withheld comparisons, including lag at capture (seven closed days), registry era flags, unequal or overlapping windows and measurement drift. Same-ad trends require matching captured metadata; these are not randomized controls. No publisher-mix or historical variant inference. A missing registry trigger is not verification of current guidance.
+- The 16 `dimensions` expose evidence and gaps, not a score. `next_test` is an example falsifiable question only. Share a separate de-identified question through the reviewed contribution workflow above, never a notebook. Measurement rationale: [Facebook field experiments](https://doi.org/10.1287/mksc.2018.1135), [power and uncertainty](https://doi.org/10.1093/qje/qjv023), [Meta attribution changes](https://www.facebook.com/business/news/click-attribution).
 
 ## Source navigation
 

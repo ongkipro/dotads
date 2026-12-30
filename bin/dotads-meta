@@ -474,8 +474,10 @@ Subcommands:
       Bare names remain supported for legacy campaign drafts.
 
   research status --bm KEY --business-id ID
+  research delivery --bm KEY --business-id ID --account act_ID --since YYYY-MM-DD --until YYYY-MM-DD
+      --origin research|archive --snapshot ID --slice setup|placement|device|impression|audience|country|region [--breakdown-since YYYY-MM-DD] [--metric-profile cpas_v1] [--resume | --revalidate HELD_FINISHED_ISO] [--apply]
   research enroll --bm KEY --business-id ID --accounts act_ID,... --since YYYY-MM-DD --until YYYY-MM-DD [--apply]
-  research step|skip --bm KEY --business-id ID --account act_ID --since YYYY-MM-DD --until YYYY-MM-DD [--resume] [--apply]
+  research step|skip --bm KEY --business-id ID --account act_ID --since YYYY-MM-DD --until YYYY-MM-DD [--metric-profile cpas_v1] [--resume] [--apply]
       Isolated research only. Offline preview unless --apply. One approved account per step.
 
   accounts [--local] [--token-env <KEY>] [--timeout <sec>] [--json]

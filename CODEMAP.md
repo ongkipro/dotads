@@ -26,13 +26,13 @@ tests/*
 | Coverage pattern | Members |
 |---|---|
 | `*` | 18 |
-| `bin/*` | 13 |
+| `bin/*` | 17 |
 | `workspace/*` | 5 |
 | `packages/*/*` | 6 |
 | `skills/*/SKILL.md` | 3 |
 | `knowledge/algorithms/*` | 3 |
 | `knowledge/experiments/*` | 1 |
-| `tests/*` | 9 |
+| `tests/*` | 11 |
 | `.github/workflows/*` | 2 |
 
 <!-- codemap:inventory:end -->
@@ -57,7 +57,13 @@ workspace with the source-code tool.
 - [Google offline validation and planning](bin/dotads-google): MCC isolation, micro budgets, consent declaration, validate-only ordering and diagnostic GAQL without network or credentials.
 
 - [dotads](bin/dotads): CLI dispatch, offline AdsMap selection, changelog list/check and learn query/recall/monitor/lint. Google and TikTok have registry data; Google has an offline planner, TikTok has no campaign executor.
+- [Private evidence](bin/_dotads-evidence.mjs): pinned Meta snapshot coverage, creative identity, sensitivity and window checks.
 - [Global and account briefs](bin/_dotads-brief.mjs): platform-bound shared evidence and private account applicability checks.
+- [Private delivery](bin/_dotads-delivery.mjs): pinned research and private archive breakdown receipts.
+- [Placement evidence](bin/_dotads-placement.mjs): within-query delivery metrics and creative joins.
+- [Placement tests](tests/placement-test.mjs): coverage, grouping and explicit purchase evidence.
+- [Targeting evidence](bin/_dotads-targeting.mjs): configuration only.
+- [Targeting tests](tests/targeting-test.mjs): redaction and missing audience settings.
 - [Meta Learning Center](bin/_dotads-center.mjs): separate research registry, serial checkpoints, operational exclusions and scoped AdsMap lookup.
 - [Meta campaign manifest validation](bin/dotads-meta): offline plan, inventory scope and ad set goal checks. Never apply from discovery.
 - [Meta MCP bridge](bin/dotads-meta-mcp): Meta tool transport; use the loopback fixture for tests.

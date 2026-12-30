@@ -1523,15 +1523,33 @@ function accountMemory(directory, scope) {
   if (value.superseded_entries != null && (!Array.isArray(value.superseded_entries) || value.superseded_entries.some(item => !object(item) || !/^learning_[a-f0-9]{64}$/.test(item.id ?? '') || !/^learning_[a-f0-9]{64}$/.test(item.superseded_by ?? '') || !object(item.entry) || item.entry.id !== item.id))) fail('invalid superseded learning record');
   return value;
 }
+// Lessons first: automatic history observations would otherwise bury them under thousands of lines.
+// Full records, evidence hashes and metrics stay in ads-memory.json.
 export function learningMarkdown(memory) {
+  const automatic = memory.entries.filter(entry => object(entry.history_context));
+  const time = entry => Date.parse(entry.created_at) || 0;
+  const idOf = entry => String(entry.id ?? '');
+  const text = value => md(value !== null && typeof value === 'object' ? canonical(value) : value);
+  // Undated legacy entries go last; ties keep a fixed order by ID.
+  const lessons = memory.entries.filter(entry => !object(entry.history_context))
+    .sort((a, b) => time(b) - time(a) || (idOf(a) < idOf(b) ? -1 : idOf(a) > idOf(b) ? 1 : 0));
   const lines = ['# Account learning memory', '', `Scope: ${md(canonical(memory.learning_scope))}`, '',
     'Private observational evidence and user-recorded claims, not model training, verified causality, independent replication, spend authorization or realized profit. Overlapping windows are not independent samples. Imported evidence does not prove authenticated access on this device.', '',
-    '## Unit economics', '', 'Existing assumptions are retained, not verified by history or imported learning.', '', '```json', json(memory.unit_economics ?? null).trimEnd(), '```', ''];
-  for (const entry of memory.entries) {
-    lines.push(`## ${md(entry.title ?? entry.id ?? 'Legacy claim')}`, '',
-      `Stage: ${md(entry.stage ?? 'legacy/unscoped')} · Source: ${md(entry.source ?? 'unknown')} · ID: ${md(entry.id ?? 'unknown')}`, '',
-      md(entry.summary ?? ''), '', '```json', json(entry).trimEnd(), '```', '');
+    `## Lessons and claims (${lessons.length})`, '', lessons.length ? 'Newest first. Full records are in ads-memory.json.' : `None recorded yet.${automatic.length ? ' Automatic history observations are listed below.' : ''}`, ''];
+  for (const entry of lessons) {
+    const snapshots = [...new Set((Array.isArray(entry.evidence) ? entry.evidence : []).map(ref => ref?.snapshot_id).filter(id => id && typeof id === 'string'))];
+    lines.push(`### ${text(entry.title ?? entry.id ?? 'Legacy claim')}`, '', text(entry.summary ?? ''), '');
+    for (const [key, value] of Object.entries(object(entry.protocol) ? entry.protocol : {})) if (value != null) lines.push(`- ${md(key.replace(/_/g, ' '))}: ${text(value)}`);
+    lines.push(`- Stage: ${md(entry.stage ?? 'legacy/unscoped')} \u00b7 Category: ${md(entry.category ?? 'unknown')} \u00b7 Source: ${md(entry.source ?? 'unknown')}`);
+    if (entry.created_at) lines.push(`- Recorded: ${md(entry.created_at)}`);
+    if (entry.scope?.since && entry.scope?.until) lines.push(`- Evidence window: ${md(entry.scope.since)} to ${md(entry.scope.until)}`);
+    if (snapshots.length) lines.push(`- Snapshots: ${snapshots.map(md).join(', ')}`);
+    if (entry.parent_id) lines.push(`- Parent: ${md(entry.parent_id)}`);
+    lines.push(`- ID: ${md(entry.id ?? 'unknown')}`, '');
   }
+  lines.push('## Unit economics', '', 'Existing assumptions are retained, not verified by history or imported learning.', '', '```json', json(memory.unit_economics ?? null).trimEnd(), '```', '');
+  if (automatic.length) lines.push(`## Automatic history observations (${automatic.length})`, '', 'Metrics are in ads-memory.json.', '',
+    ...automatic.map(entry => `- ${text(entry.title ?? entry.id ?? 'Untitled observation')} \u00b7 ${md(entry.history_context.period_status ?? 'unknown')} \u00b7 ${md(entry.history_context.analysis_eligibility ?? 'unknown')} \u00b7 ${md(entry.id ?? 'unknown')}`), '');
   const retired = memory.superseded_entries ?? [];
   if (retired.length) lines.push('## Superseded history observations', '', `Superseded history observations: ${retired.length}. Partial or older snapshots of a window replaced by a complete observation; kept in ads-memory.json superseded_entries for audit, excluded from listing, export and import.`, '', ...retired.map(item => `- ${md(item.entry.title ?? item.id)} \u2192 ${md(item.reason)} (${md(item.superseded_by)})`), '');
   for (const receipt of Object.values(memory.learning_imports ?? {})) lines.push(`[Imported evidence — unverified origin](${receipt.path.replace(/\.json$/, '.md')})`, '');

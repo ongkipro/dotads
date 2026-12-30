@@ -5,6 +5,9 @@ ROOT="${1:-$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)}"
 CMD="$ROOT/bin/dotads-meta-mcp"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/dotads-meta-mcp-test.XXXXXX")"
 NODE="$(node -p 'process.execPath')"
+# Mock operations must never inspect the operator’s local research registry.
+export HOME="$TMP/home"
+mkdir -m 700 "$HOME" || exit 1
 trap 'kill "${SRV:-0}" 2>/dev/null; rm -rf "$TMP"' EXIT
 f=0
 ok()  { printf '  ✓ %s\n' "$1"; }

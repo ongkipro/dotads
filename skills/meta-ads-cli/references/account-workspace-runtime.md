@@ -258,7 +258,9 @@ unrestricted API access, downloaded media, historical settings or all lifetime
 activity. Missing optional fields remain missing; do not fill them by inference.
 
 History appends one account-scoped observation per saved period to
-`memory/ads-memory.json`, with the readable `memory/MEMORY.md`. Existing brand
+`memory/ads-memory.json`, with the readable `memory/MEMORY.md`. That page shows
+recorded lessons and claims first, then one line per automatic observation; the
+metrics stay in the JSON file. Existing brand
 entries and unit economics are preserved. Repeating identical evidence does not
 append another observation, even if a different period fails; deduplication uses
 period-specific evidence, never sibling-window completeness. A different
