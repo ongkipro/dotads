@@ -75,12 +75,66 @@ run duplicate --bm BM2 --account 123 --type ad_set --source 55 --dest 77 --apply
 [ "$(stat -c %a "$J" 2>/dev/null || stat -f %Lp "$J")" = 600 ] && ok "journal is private (0600)" || bad "journal mode"
 
 DOTADS_MCP_URL="https://example.com/ads" run tools --bm BM2 >/dev/null 2>&1 && bad "accepted a non-loopback override" || ok "URL override must be loopback http"
-# The only write tool the helper may name is ads_duplicate_entity. No create/update/activate/delete tool is called.
+
+# Confirmed write gate (`write` subcommand): dry-run default, payload-bound --confirm token, allowlist, learning-only guard.
+: > "$TMP/calls.log"
+run write --bm BM2 --name ads_get_ad_accounts --args '{}' >/dev/null 2>&1 && bad "write accepted a read-only tool" || ok "write rejects read-only tools"
+run write --bm BM2 --name ads_duplicate_entity --args '{}' >/dev/null 2>&1 && bad "write accepted duplicate" || ok "write rejects duplicate (must use duplicate --journal)"
+run write --bm BM2 --name offer_report --args '{}' >/dev/null 2>&1 && bad "write accepted non-write tool" || ok "write rejects non-allowlisted tools"
+
+dry="$(run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}')"
+printf '%s' "$dry" | grep -q '"mode": "dry-run"' && ok "write is a dry run by default" || bad "write dry run missing"
+[ ! -s "$TMP/calls.log" ] && ok "write dry run makes no MCP call" || bad "write dry run called MCP"
+ctok="$(printf '%s' "$dry" | "$NODE" -e 'const d = JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.confirm_token || "");')"
+[ -n "$ctok" ] && ok "write dry run emits confirm_token ($ctok)" || bad "confirm_token missing"
+
+err_missing="$(run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}' --apply 2>&1)" && bad "write --apply ran without --confirm" || ok "write --apply requires --confirm"
+printf '%s' "$err_missing" | grep -q 'confirm-' && bad "error stderr leaked confirm token" || ok "write --apply error never leaks confirm token"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}' --apply --confirm confirm-000000000000 >/dev/null 2>&1 && bad "write --apply accepted wrong --confirm" || ok "write --apply rejects wrong --confirm"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Tampered"}' --apply --confirm "$ctok" >/dev/null 2>&1 && bad "write --apply accepted tampered args" || ok "write --apply rejects tampered args"
+run write --bm BM3 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}' --apply --confirm "$ctok" >/dev/null 2>&1 && bad "write --apply accepted different --bm" || ok "write --apply rejects different --bm"
+run write --bm BM2 --name ads_catalog_delete_product --args '{"catalog_id":"222","name":"Reven Malaysia"}' --apply --confirm "$ctok" >/dev/null 2>&1 && bad "write --apply accepted different --name" || ok "write --apply rejects different --name"
+run write --bm BM2 --token-env META_ACCESS_TOKEN_BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}' --apply --confirm "$ctok" >/dev/null 2>&1 && bad "write --apply accepted different --token-env" || ok "write --apply binds --bm and --token-env separately"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":120212345678901234,"name":"Unsafe"}' >/dev/null 2>&1 && bad "write accepted unsafe integer id" || ok "write rejects unsafe integer IDs"
+[ ! -s "$TMP/calls.log" ] && ok "rejected write attempts made no MCP call" || bad "rejected write called MCP"
+
+WJ="$TMP/write-journal.jsonl"
+WJ2="$TMP/write-journal-other.jsonl"
+WJ_CORRUPT="$TMP/write-journal-corrupt.jsonl"
+printf '{broken json\n' > "$WJ_CORRUPT"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"name":"Reven Malaysia","catalog_id":"222"}' --apply --confirm "$ctok" >/dev/null 2>&1 && bad "write --apply ran without --journal" || ok "write --apply requires --journal"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"name":"Reven Malaysia","catalog_id":"222"}' --apply --confirm "$ctok" --journal "$WJ_CORRUPT" >/dev/null 2>&1 && bad "write --apply failed open on corrupt journal" || ok "corrupt journal fails closed"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"name":"Reven Malaysia","catalog_id":"222"}' --apply --confirm "$ctok" --journal "$WJ" | grep -q '"mode": "applied"' && ok "write --apply with matching confirm_token + journal succeeds (key-order invariant)" || bad "confirmed write failed"
+[ "$(grep -c ads_catalog_update_catalog "$TMP/calls.log")" = 1 ] && ok "confirmed write made exactly one MCP call" || bad "confirmed write call count"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"name":"Reven Malaysia","catalog_id":"222"}' --apply --confirm "$ctok" --journal "$WJ" >/dev/null 2>&1 && bad "write --apply allowed replay with same journal" || ok "write journal refuses replay of same confirmed write"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"name":"Reven Malaysia","catalog_id":"222"}' --apply --confirm "$ctok" --journal "$WJ2" >/dev/null 2>&1 && bad "write --apply allowed replay with a different journal" || ok "atomic claim refuses replay even across different journals"
+[ "$(grep -c ads_catalog_update_catalog "$TMP/calls.log")" = 1 ] && ok "refused write replay made no second MCP call" || bad "second write call made"
+[ "$(stat -c %a "$WJ" 2>/dev/null || stat -f %Lp "$WJ")" = 600 ] && ok "write journal is private (0600)" || bad "write journal mode"
+
+run write --bm BM2 --name ads_catalog_delete_product --args '{"catalog_id":"222","product_id":"999"}' | grep -q '"mode": "dry-run"' && ok "catalog delete dry run works" || bad "catalog delete dry run failed"
+
+# Campaign/ad-account mutations remain excluded from `write`, and learning-only ad accounts stay blocked even if passed in catalog args.
+mkdir -p "$HOME/dotads/meta/.learning"
+"$NODE" -e '
+const fs = require("fs"), crypto = require("crypto");
+const rows = [{ id: "act_999000", bm: "123", key: "BM2", since: "2026-01-01", until: "2026-01-02", state: "complete" }];
+const canonical = (v) => Array.isArray(v) ? "[" + v.map(canonical).join(",") + "]" : (v && typeof v === "object") ? "{" + Object.keys(v).sort().map(k => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}" : JSON.stringify(v);
+const checksum = crypto.createHash("sha256").update(canonical(rows)).digest("hex");
+fs.writeFileSync(process.env.HOME + "/dotads/meta/.learning/queue.json", JSON.stringify({ version: 1, rows, checksum }));
+'
+run write --bm BM2 --name ads_activate_entity --args '{"entity_id":"1"}' >/dev/null 2>&1 && bad "write allowed ads_activate_entity" || ok "write rejects ad-account activation tools"
+run write --bm BM2 --name ads_update_entity --args '{"entity_id":"1"}' >/dev/null 2>&1 && bad "write allowed ads_update_entity" || ok "write rejects ad-account entity update tools"
+run write --bm BM2 --name ads_catalog_event_source_connect --args '{"catalog_id":"222","ad_account_id":"999000"}' >/dev/null 2>&1 && bad "write allowed learning-only ad_account_id in catalog args" || ok "write blocks learning-only ad_account_id in catalog args"
+run write --bm BM2 --name ads_catalog_event_source_connect --args '{"catalog_id":"222","ad_account_id":"0999000"}' >/dev/null 2>&1 && bad "write allowed leading-zero ad_account_id" || ok "write rejects leading-zero ad_account_id"
+run write --bm BM2 --name ads_catalog_event_source_connect --args '{"catalog_id":"222","account_ids":["999000"]}' >/dev/null 2>&1 && bad "write allowed learning-only account_ids array" || ok "write checks account_ids arrays recursively"
+run write --bm BM2 --name ads_catalog_update_catalog --args '{"catalog_id":"222","name":"Reven Malaysia"}' | grep -q '"mode": "dry-run"' && ok "catalog write is not blocked by learning queue" || bad "catalog write blocked by learning queue"
+
+# The only literal write tool the helper names in call() is ads_duplicate_entity; confirmedWrite routes through WRITE_ALLOWED.
 written="$(grep -oE "call\(tok, \"[a-z_]+\"" "$CMD" | sort -u | tr '\n' ' ')"
 case "$written" in
   *ads_create*|*ads_update*|*ads_activate*|*ads_delete*|*ads_creative_*) bad "helper calls a write tool: $written" ;;
-  *) ok "helper calls no create/update/activate/delete tool" ;;
+  *) ok "helper calls no hardcoded create/update/activate/delete tool" ;;
 esac
-grep -q 'const READ_ONLY' "$CMD" && ok "read-tool allow-list is present" || bad "allow-list missing"
+grep -q 'const READ_ONLY' "$CMD" && grep -q 'const WRITE_ALLOWED = new Set' "$CMD" && ok "read and exact-Set write allow-lists are present" || bad "allow-lists missing"
 
 printf '\n%s failure(s)\n' "$f"; [ "$f" = 0 ]

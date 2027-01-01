@@ -6,17 +6,24 @@
  *   dotads-meta-mcp accounts --bm <KEY>
  *   dotads-meta-mcp entities --bm <KEY> --account <id> [--level campaign|adset|ad] [--status A,B] [--fields a,b]
  *   dotads-meta-mcp tool     --bm <KEY> --name <read-only tool> [--args '<json object>']
+ *   dotads-meta-mcp write    --bm <KEY> --name <catalog/dataset/pixel write tool> [--args '<json object>'] [--apply --confirm <token> --journal <file>]
  *   dotads-meta-mcp duplicate --bm <KEY> --account <id> --type campaign|ad_set|ad --source <id>
  *                             [--dest <parent id>] [--apply --journal <file>]
  *
  * Token: `secrets-env get META_ACCESS_TOKEN_<KEY>` (or --token-env). It is never printed or put in argv.
  * `entities` asks for every status including ARCHIVED, which the official `meta campaign list` hides.
- * `tool` only runs read tools. `duplicate` is a dry run unless --apply, and --apply needs --journal so a
+ * `tool` only runs read tools. `write` is limited to explicit catalog/dataset/pixel tools, is a dry run by default
+ * with a payload-bound `--confirm` token, and `--apply --confirm <token> --journal <file>` claims the token
+ * atomically (`O_CREAT|O_EXCL`) so replays across journals or concurrent runs are refused. Campaign/ad-account
+ * mutations remain gated to `dotads-meta deploy` and `duplicate`.
+ * `duplicate` is a dry run unless --apply, and --apply needs --journal so a
  * second copy of the same source/destination is refused (Meta: do not repeat a duplication that returned).
- * Duplicates are PAUSED. Nothing here activates, updates or deletes anything.
+ * Duplicates are PAUSED.
  * Test hook: DOTADS_MCP_URL may point to a loopback URL only (mock server).
  */
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { assertOperational } from "./_dotads-center.mjs";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -24,6 +31,35 @@ import { spawnSync } from "node:child_process";
 const DEFAULT_URL = "https://mcp.facebook.com/ads";
 const STATUSES = "ACTIVE,PAUSED,ARCHIVED,CAMPAIGN_PAUSED,ADSET_PAUSED,IN_PROCESS,WITH_ISSUES";
 const READ_ONLY = /^(ads_get_|ads_insights_|ads_library_search$|ads_catalog_(list|get)_|ads_pixel_(event|parameter)_read$|ads_experiment_(get|list|check)_|ads_account_get_)/;
+const WRITE_ALLOWED = new Set([
+  "ads_catalog_create",
+  "ads_catalog_create_feed_rule",
+  "ads_catalog_create_product_feed",
+  "ads_catalog_create_product_feed_upload_session",
+  "ads_catalog_create_product_set",
+  "ads_catalog_create_video_template",
+  "ads_catalog_delete_product",
+  "ads_catalog_delete_video_template",
+  "ads_catalog_event_source_connect",
+  "ads_catalog_event_source_disconnect",
+  "ads_catalog_product_create",
+  "ads_catalog_product_feed_delete",
+  "ads_catalog_product_feed_delete_rule",
+  "ads_catalog_product_set_delete",
+  "ads_catalog_update_catalog",
+  "ads_catalog_update_feed_rule",
+  "ads_catalog_update_product",
+  "ads_catalog_update_product_feed",
+  "ads_catalog_update_product_set",
+  "ads_dataset_create",
+  "ads_dataset_update_automatic_matching",
+  "ads_pixel_event_create",
+  "ads_pixel_event_delete",
+  "ads_pixel_event_update",
+  "ads_pixel_parameter_create",
+  "ads_pixel_parameter_delete",
+  "ads_pixel_parameter_update",
+]);
 const TYPES = new Set(["campaign", "ad_set", "ad"]);
 
 function die(msg, code = 1) { process.stderr.write(`dotads-meta-mcp error: ${msg}\n`); process.exit(code); }
@@ -93,8 +129,149 @@ async function call(tok, name, args, job) {
 const show = (v) => process.stdout.write(`${JSON.stringify(v, null, 2)}\n`);
 const accountId = (f) => { const a = String(f.account || "").replace(/^act_/, ""); if (!/^\d+$/.test(a)) die("--account must be a numeric ad account id"); return a; };
 
+function canonicalJson(v) {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (v && typeof v === "object") {
+    return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
+
+function writeConfirmToken(flags, name, args) {
+  const payload = {
+    bm: flags.bm ? String(flags.bm).toUpperCase() : null,
+    token_env: flags["token-env"] ? String(flags["token-env"]) : null,
+    name,
+    args,
+  };
+  const digest = crypto.createHash("sha256").update(canonicalJson(payload)).digest("hex");
+  return `confirm-${digest.slice(0, 12)}`;
+}
+
+function normalizeCanonicalAccountDigits(raw, label) {
+  if (typeof raw !== "string" && typeof raw !== "number") die(`${label} must be a canonical numeric ad account id`);
+  const digits = String(raw).replace(/^act_/, "");
+  if (!/^[1-9]\d*$/.test(digits)) die(`${label} must be a canonical numeric ad account id without leading zeros`);
+  return digits;
+}
+
+function rejectUnsafeIntegers(v) {
+  if (typeof v === "number") {
+    if (!Number.isFinite(v) || (Number.isInteger(v) && !Number.isSafeInteger(v))) {
+      die("unsafe integer in --args; pass large IDs as JSON strings");
+    }
+    return;
+  }
+  if (Array.isArray(v)) {
+    for (const item of v) rejectUnsafeIntegers(item);
+    return;
+  }
+  if (v && typeof v === "object") {
+    for (const val of Object.values(v)) rejectUnsafeIntegers(val);
+  }
+}
+
+function parseJsonArgs(raw) {
+  if (!raw) return {};
+  let args;
+  try { args = JSON.parse(raw); } catch { die("--args must be a JSON object"); }
+  if (!args || Array.isArray(args) || typeof args !== "object") die("--args must be a JSON object");
+  rejectUnsafeIntegers(args);
+  return args;
+}
+
+function checkAccountScopeRecursive(v) {
+  if (Array.isArray(v)) {
+    for (const item of v) checkAccountScopeRecursive(item);
+    return;
+  }
+  if (!v || typeof v !== "object") return;
+  for (const [key, val] of Object.entries(v)) {
+    if (/^(ad_?account_?ids?|account_?ids?)$/i.test(key)) {
+      const items = Array.isArray(val) ? val : [val];
+      for (const item of items) {
+        if (item === undefined || item === null) continue;
+        const digits = normalizeCanonicalAccountDigits(item, `${key} in --args`);
+        try { assertOperational(`act_${digits}`); }
+        catch { die(`Learning-only account act_${digits}; write blocked.`); }
+      }
+    } else {
+      checkAccountScopeRecursive(val);
+    }
+  }
+}
+
+function claimWriteToken(confirmToken, name) {
+  const dir = path.join(os.homedir(), ".local", "state", "dotads-meta-mcp", "claims");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const claimPath = path.join(dir, `${confirmToken}.claim`);
+  try {
+    const fd = fs.openSync(claimPath, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify({ key: confirmToken, tool: name, claimed_at: new Date().toISOString() })}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (err) {
+    if (err && err.code === "EEXIST") {
+      die(`token ${confirmToken} was already claimed; inspect the target and prior journal before retrying`);
+    }
+    die(`cannot create write claim lock: ${err?.message || err}`);
+  }
+}
+
+function ensurePrivateJournal(file) {
+  if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+}
+
+async function confirmedWrite(tok, f) {
+  const name = f.name || "";
+  if (!WRITE_ALLOWED.has(name) || READ_ONLY.test(name) || name === "ads_duplicate_entity") {
+    die("tool is not allowed through `write` (only explicit catalog/dataset/pixel write tools are supported)");
+  }
+  const args = parseJsonArgs(f.args);
+  checkAccountScopeRecursive(args);
+  const confirmToken = writeConfirmToken(f, name, args);
+  if (!f.apply) {
+    show({
+      mode: "dry-run",
+      would_call: name,
+      args,
+      confirm_token: confirmToken,
+      next: `Review this write with the owner, then re-run with --apply --confirm ${confirmToken} --journal <file>.`,
+    });
+    return;
+  }
+  if (!f.confirm || f.confirm !== confirmToken) {
+    die("write --apply requires a matching --confirm <token>; run without --apply first to preview and obtain the token");
+  }
+  if (!f.journal) die("write --apply needs --journal <file>");
+  const prior = journalRead(f.journal).filter((e) => e.key === confirmToken);
+  if (prior.length) {
+    die(`already attempted (${prior.at(-1).state}); inspect the target and the journal before any retry: ${f.journal}`);
+  }
+  claimWriteToken(confirmToken, name);
+  ensurePrivateJournal(f.journal);
+  fs.appendFileSync(f.journal, `${JSON.stringify({ key: confirmToken, tool: name, state: "pending", at: new Date().toISOString() })}\n`, { mode: 0o600 });
+  const out = await call(tok, name, args, "create_and_launch_new_ads");
+  fs.appendFileSync(f.journal, `${JSON.stringify({ key: confirmToken, tool: name, state: "done", at: new Date().toISOString(), result: out })}\n`);
+  show({ mode: "applied", tool: name, result: out });
+}
+
 function journalRead(file) {
-  try { return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+  let raw;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") return [];
+    die(`cannot read journal ${file}: ${err?.message || err}`);
+  }
+  const entries = [];
+  for (const line of raw.split("\n").filter(Boolean)) {
+    try { entries.push(JSON.parse(line)); }
+    catch { die(`corrupt journal ${file}; inspect before retrying`); }
+  }
+  return entries;
 }
 
 async function duplicate(tok, f) {
@@ -141,9 +318,10 @@ if (cmd === "tools") {
   }, "report_measure_or_look_up"));
 } else if (cmd === "tool") {
   if (!READ_ONLY.test(flags.name || "")) die("only read-only tools can run through `tool`");
-  let args = {};
-  if (flags.args) { try { args = JSON.parse(flags.args); } catch { die("--args must be a JSON object"); } if (!args || Array.isArray(args) || typeof args !== "object") die("--args must be a JSON object"); }
+  const args = parseJsonArgs(flags.args);
   show(await call(tok, flags.name, args, "report_measure_or_look_up"));
+} else if (cmd === "write") {
+  await confirmedWrite(tok, flags);
 } else if (cmd === "duplicate") {
   await duplicate(tok, flags);
 } else {
